@@ -1,0 +1,4 @@
+Customer ID, First Name ,Revenue (USD),Is_Active,Sign_Up Date
+101, Alice,150.50,true,2026-01-15
+102, Bob,299.00,false,2026-02-20
+103, Charlie,,true,2026-03-01

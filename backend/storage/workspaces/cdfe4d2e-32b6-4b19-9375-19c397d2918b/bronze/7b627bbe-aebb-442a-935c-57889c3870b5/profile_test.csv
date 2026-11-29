@@ -1,0 +1,16 @@
+age,salary,department,performance_score,bonus
+25,50000,Engineering,85,5000
+30,62000,Engineering,90,7000
+35,75000,Engineering,88,8000
+40,88000,Engineering,92,10000
+45,95000,Engineering,95,12000
+28,48000,Marketing,78,3000
+32,55000,Marketing,82,4000
+36,60000,Marketing,80,4500
+42,70000,Marketing,85,6000
+48,78000,Marketing,84,7500
+26,45000,Sales,70,2500
+31,52000,Sales,75,3500
+37,63000,Sales,80,5000
+41,72000,Sales,82,6500
+46,80000,Sales,85,8000
