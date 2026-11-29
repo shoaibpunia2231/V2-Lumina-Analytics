@@ -1,0 +1,219 @@
+LUMINA ANALYTICS
+Software Requirements Specification
+Next.js + FastAPI Rebuild | Version 1.0 | 12 October 2026
+Product statement: An AI-powered, cloud-native, offline-capable Big Data Intelligence and Medallion Lakehouse platform for individual users and collaborative organizations.
+Purpose: Rebuild Lumina Analytics from a clean codebase using a modern Next.js frontend and Python API/backend while preserving the capabilities documented in the existing README. This document defines the target requirements; it does not claim that these features have already been implemented or tested in the new codebase.
+1. Project Overview
+Lumina Analytics is a multi-tenant SaaS data intelligence platform. It enables users to ingest datasets, assess quality, run ETL and exploratory analysis, perform statistics and machine learning, detect anomalies, forecast trends, ask natural-language questions about data, generate evidence-grounded AI insights, and export executive reports. The platform uses a Bronze → Silver → Gold Medallion Lakehouse and supports individual and team workspaces.
+2. Goals and Scope
+Replace the Streamlit UI with a responsive Next.js web application.
+Expose backend functionality through versioned FastAPI REST endpoints.
+Preserve Python-based analytics, ETL, PySpark/Hadoop integration, ML, reporting, and AI services.
+Provide tenant/workspace isolation, role-based access control, quotas, background jobs, notifications, and audit history.
+Support local development and deployment, with PostgreSQL and S3-compatible storage available for production.
+Keep core data operations usable without an LLM API key; online AI explanations may require configured credentials.
+3. Target Technology Stack
+Layer
+Target technology
+Frontend
+Next.js App Router, React, TypeScript
+UI and styling
+Tailwind CSS, shadcn/ui, accessible reusable components, centralized design tokens
+Charts
+Plotly.js or Recharts; select one default chart library and document exceptions
+Client data fetching
+TanStack Query or equivalent; typed API client
+Backend API
+FastAPI, Python, Pydantic
+ORM and migrations
+SQLAlchemy 2.x, Alembic
+Metadata database
+PostgreSQL in production; SQLite supported for local development
+Big-data processing
+PySpark 3.5-compatible runtime; Hadoop/HDFS integration when configured
+Tabular processing
+Pandas, NumPy, PyArrow
+Lakehouse format
+Apache Parquet with Bronze/Silver/Gold stage tracking
+Machine learning and statistics
+scikit-learn, SciPy, NumPy, Pandas
+AI integration
+Google Gemini API; preserve prompt management, caching, retries, and evidence validation
+Object storage
+Local filesystem adapter and S3-compatible adapter such as MinIO/AWS S3
+Background jobs
+Database-backed persistent job records plus worker process; Redis/Celery may be adopted if justified
+Report generation
+openpyxl, python-docx, python-pptx, reportlab, pypdf, nbformat as needed
+Testing
+pytest for backend; Playwright for browser-level workflows; unit and integration tests
+Deployment
+Docker and Docker Compose; environment-based configuration
+Architecture decision: Next.js handles presentation and web routing. FastAPI owns business rules, authentication/authorization checks, data operations, analytics orchestration, and integrations. Long-running Spark, ETL, ML, and report tasks must run in workers rather than blocking HTTP requests.
+4. High-Level Architecture
+Browser → Next.js UI → FastAPI REST API → authorization and application services.
+FastAPI → PostgreSQL/SQLite metadata database, storage adapters, analytics services, AI services, and job queue.
+Worker process → ETL/PySpark/Pandas/ML/reporting jobs → Bronze/Silver/Gold lakehouse storage.
+AI service → optional Gemini API; generated explanations must be grounded in computed metrics and retrieved evidence.
+Storage adapter → isolated local workspace paths or S3-compatible object storage.
+5. Functional Requirements
+5.1 Public site and authentication
+FR-001: Provide a professional public landing page describing platform capabilities, workflow, and plans.
+FR-002: Provide sign-up, sign-in, sign-out, password-change, and profile-management flows.
+FR-003: Normalize email addresses and store passwords using a vetted password-hashing implementation. Do not store plaintext passwords.
+FR-004: Protect private routes and API endpoints; enforce authorization on the server, not only in the UI.
+FR-005: Support local development authentication and production-ready session/cookie configuration, including secure cookies and CSRF protections where applicable.
+5.2 Organizations, workspaces, roles, and tenancy
+FR-006: Automatically provision a personal workspace for a new user.
+FR-007: Support collaborative team workspaces and workspace switching.
+FR-008: Support OWNER, ADMIN, MEMBER, and VIEWER roles with explicit permission matrices.
+FR-009: OWNER manages workspace administration and billing; ADMIN manages members, datasets, and jobs; MEMBER ingests data and runs authorized ETL/ML/AI operations; VIEWER has read-only access to charts, lineage, and report downloads.
+FR-010: Isolate every tenant's metadata, files, jobs, reports, models, and AI context. Reject cross-tenant access in every relevant API and storage operation.
+FR-011: Support invitations, membership management, role assignment, and membership inspection.
+5.3 Dataset ingestion and lifecycle
+FR-012: Upload CSV, Excel (.xlsx/.xls), JSON, and Parquet files, subject to configured plan and file-size limits.
+FR-013: Validate file type using content inspection and safe parsing; defend against malicious MIME types, path traversal, and unsafe filenames.
+FR-014: Maintain dataset metadata, ownership, versions, created/updated timestamps, and processing status.
+FR-015: Store immutable uploaded source files in the Bronze layer and keep user/workspace isolation.
+FR-016: Display dataset previews, schema, data types, row/column counts, and available raw/processed versions.
+5.4 Data quality, profiling, and EDA
+FR-017: Profile columns, types, missingness, uniqueness, distributions, correlations, and basic descriptive statistics.
+FR-018: Score data quality from 0–100 across six configurable dimensions and provide actionable recommendations; define the exact dimensions in implementation documentation.
+FR-019: Generate interactive EDA visualizations including distributions, line charts, scatter plots, box plots, heatmaps, and correlation views where suitable.
+FR-020: Support KPI detection, trend calculations, dataset comparison, and raw-versus-processed comparisons.
+5.5 ETL and Medallion Lakehouse
+FR-021: Provide an ETL workflow for duplicate handling, missing-value treatment, type conversions, outlier handling, date feature engineering, and configurable transformations.
+FR-022: Track Bronze → Silver → Gold stages and record stage status, inputs, outputs, timestamps, and errors.
+FR-023: Store cleaned and enriched Silver data and aggregated Gold data in Parquet where appropriate.
+FR-024: Record data lineage across pipeline stages and provide a visual pipeline graph.
+FR-025: Allow authorized users to inspect pipeline steps, validation results, and transformation logs.
+5.6 Statistics, ML, anomaly detection, and forecasting
+FR-026: Provide descriptive statistics, correlation analysis, and supported hypothesis tests.
+FR-027: Support regression models including Linear Regression, Decision Tree, Random Forest, and Gradient Boosting, with R², MAE, RMSE, and cross-validation where applicable.
+FR-028: Support classification models including Logistic Regression, Random Forest, Decision Tree, Gradient Boosting, SVM, and KNN, with suitable evaluation metrics and confusion matrices.
+FR-029: Support K-Means and DBSCAN clustering, with silhouette analysis when mathematically appropriate.
+FR-030: Support anomaly detection using Z-score, IQR, Isolation Forest, and Local Outlier Factor; include interpretable contributing factors/root-cause hints where supported.
+FR-031: Support time-series detection and forecasting with uncertainty intervals when the selected model supports them; do not imply every dataset is forecastable.
+FR-032: Provide feature engineering, feature-importance/explainability outputs where supported, model metadata, and job status.
+FR-033: Use PySpark for suitable large-data processing and Pandas/scikit-learn for supported in-memory workflows, with documented engine selection and size constraints.
+5.7 AI insights and Ask Your Data
+FR-034: Provide descriptive, diagnostic, predictive, and prescriptive insight categories where evidence and model support exist.
+FR-035: Provide a natural-language Ask Your Data interface that maps user questions to an allowed analytical operation and explains the result.
+FR-036: Validate calculations programmatically before presenting AI explanations; show the metrics, filters, assumptions, and evidence used.
+FR-037: Use Gemini only when configured and reachable; handle missing keys, rate limits, timeouts, retries, and provider errors gracefully.
+FR-038: Cache eligible AI responses safely, avoid cross-tenant cache leakage, and apply rate limits and usage metering.
+FR-039: Never represent an LLM-generated claim as a verified calculation unless the underlying computation has actually been performed.
+5.8 Reports and document processing
+FR-040: Export executive reports to Excel, Word, and PowerPoint; PDF export may be provided where supported.
+FR-041: Include selected dataset context, summaries, charts/tables, metrics, timestamps, and provenance in reports as applicable.
+FR-042: Support document text extraction for PDF, Word, and other formats explicitly enabled in the ingestion interface; clearly separate document ingestion from tabular dataset ingestion.
+FR-043: Apply tenant access checks to generated reports and downloaded files.
+5.9 SaaS plans, quotas, jobs, notifications, audit
+FR-044: Provide Starter, Professional, and Business/Enterprise plan configuration with editable limits rather than hard-coded UI-only values.
+FR-045: Track storage, maximum upload size, AI requests, ETL jobs, ML jobs, and member counts.
+FR-046: Enforce quotas on the server before accepting resource-consuming operations and record usage consistently.
+FR-047: Provide subscription display and a payment-provider integration point. Real checkout must remain disabled until a provider, credentials, and webhook validation are configured.
+FR-048: Persist background jobs and expose queued/running/succeeded/failed/cancelled states, progress, timestamps, errors, and cancellation where safe.
+FR-049: Provide notifications with unread counts and Success, Warning, Info, and Error categories.
+FR-050: Maintain an audit trail containing actor, action, resource, timestamp, and appropriate request metadata. Restrict access to audit records.
+FR-051: Provide a platform-admin console for authorized administrators to view aggregate health, workspaces, users, and system diagnostics.
+5.10 UI and accessibility
+FR-052: Provide a responsive, consistent SaaS interface with fixed application header/sidebar where appropriate and independently scrollable central content.
+FR-053: Use reusable components, consistent spacing/typography/design tokens, loading states, empty states, error states, and confirmation for destructive actions.
+FR-054: Keep navigation and forms keyboard accessible; label inputs and communicate validation errors accessibly.
+FR-055: Avoid duplicate page implementations and duplicated business logic; shared UI components must consume typed API responses.
+6. Non-Functional Requirements
+Quality attribute
+Requirement
+Security
+Server-side authorization, tenant-scoped queries, secure password hashing, secrets stored in environment/secret manager, upload validation, rate limiting, safe error messages, and dependency updates.
+Privacy and isolation
+No cross-tenant data, file, job, report, model, notification, or cache access. Add explicit isolation tests.
+Reliability
+Persist job state; handle worker restarts and failures; use idempotency or safe retries for operations that may be repeated.
+Performance
+Do not run long analytics jobs in request handlers. Use pagination for large lists, streaming/chunked uploads where appropriate, and progress reporting for long tasks.
+Maintainability
+Separate frontend, API, domain services, analytics engines, workers, storage adapters, and report generators. Use typed contracts and documented interfaces.
+Portability
+Support Windows local development where dependencies allow, plus Docker-based deployment. Document Hadoop/Spark environment prerequisites and fallback behavior.
+Offline capability
+Core local data processing and analytics must work without an LLM API key. Features requiring external AI, remote storage, or payment services must clearly indicate their dependency.
+Observability
+Structured logs, request/job correlation IDs, health endpoints, actionable errors, and audit events for security-relevant actions.
+Accessibility and responsiveness
+Responsive layouts, semantic controls, keyboard navigation, and visible focus/error states.
+Testing
+Unit, API integration, tenancy/RBAC, analytics regression, worker/job, storage, AI-validation, and end-to-end browser tests.
+7. Data Model (Logical)
+At minimum, model users, organizations, workspaces, workspace_members, invitations, subscriptions, usage_records, datasets, dataset_versions, storage_objects, lineage_events, jobs, job_events, models, reports, notifications, audit_logs, and API/AI usage records. Exact schema and constraints must be established during database design. Every tenant-owned entity must carry a reliable tenant or workspace ownership relationship and enforce it in queries and service-layer checks.
+8. API Design Requirements
+Use a versioned prefix such as /api/v1 and publish OpenAPI documentation.
+Group endpoints by auth, users/profile, organizations, workspaces/members, datasets/versions, profiling, quality, ETL, analytics, ML, forecasting, AI/ask-data, reports, jobs, notifications, usage/billing, audit, and admin.
+Use consistent request/response schemas, pagination, validation errors, authorization errors, and correlation IDs.
+Long-running operations return a job identifier; clients poll or subscribe for progress using a documented mechanism.
+Do not expose local filesystem paths, secrets, raw stack traces, or unrestricted arbitrary code execution through the API.
+9. Suggested Repository Structure
+lumina-analytics/├── apps/│   └── web/                       # Next.js App Router, pages, layouts, components├── services/│   └── api/│       ├── app/│       │   ├── api/v1/            # FastAPI routers│       │   ├── core/              # settings, security, logging│       │   ├── db/                # SQLAlchemy models, sessions, migrations│       │   ├── schemas/            # Pydantic contracts│       │   ├── services/           # business/domain services│       │   ├── auth/               # authentication and authorization│       │   ├── analytics/          # profiling, statistics, EDA, KPIs│       │   ├── etl/                # ingestion, transforms, quality, lineage│       │   ├── bigdata/            # Spark/Hadoop managers and engine selection│       │   ├── ml/                 # regression, classification, clustering, anomaly, forecasting│       │   ├── ai/                 # Gemini, Ask Data, prompts, evidence validation│       │   ├── reports/            # Excel, Word, PowerPoint, PDF│       │   ├── storage/            # local and S3 adapters│       │   ├── jobs/               # persistent job orchestration│       │   └── main.py│       └── worker/                 # background job runner├── packages/│   └── api-client/                 # shared generated/typed API client if needed├── data/                           # local-only development data; never commit user data├── tests/│   ├── unit/│   ├── integration/│   ├── tenancy/│   └── e2e/├── docker-compose.yml├── .env.example└── README.md
+10. Security and Tenant Isolation Acceptance Criteria
+A user from Workspace A cannot list, read, modify, delete, download, or run jobs against Workspace B resources by changing an ID.
+API authorization is enforced independently of frontend visibility.
+Files are stored under an opaque tenant/workspace identifier and path traversal attempts are rejected.
+AI context, caches, prompts containing tenant data, and report generation are scoped to the authorized workspace.
+Role tests verify allowed and denied actions for OWNER, ADMIN, MEMBER, and VIEWER.
+Authentication and AI endpoints have configurable rate limits; secrets are never written to logs.
+Audit records are access-controlled and security-sensitive events are captured.
+11. Acceptance and Verification Plan
+Area
+Acceptance test
+Authentication
+Register, sign in/out, change password, and reject invalid credentials.
+Tenant/RBAC
+Verify workspace isolation and role-based allow/deny matrix for APIs, files, jobs, reports, and AI.
+Ingestion
+Upload supported files, reject unsupported/unsafe files, and enforce configured limits.
+Quality/EDA
+Check profiling, quality scoring, chart data, and comparison results against known fixtures.
+ETL/Lakehouse
+Run Bronze → Silver → Gold; verify Parquet outputs, logs, lineage, and failure recovery.
+ML/forecasting
+Verify reproducible splits/metrics and graceful handling of unsupported or insufficient datasets.
+AI
+Test no-key mode, provider failure, retries, evidence validation, tenant-safe caching, and usage accounting.
+Jobs
+Verify persistence, progress updates, cancellation behavior, errors, and restart recovery.
+Reports
+Generate and open Excel, Word, and PowerPoint outputs; enforce permissions on download.
+SaaS limits
+Test quota boundaries and ensure concurrent requests cannot silently exceed hard limits.
+UI E2E
+Test landing, authentication, workspace switching, dataset workflow, analytics, jobs, and responsive layouts.
+12. Implementation Phases
+Phase 1 — Foundation: Monorepo, Next.js shell, FastAPI shell, configuration, Docker, database migrations, logging, CI, API contract.
+Phase 2 — Identity and tenancy: Authentication, users, organizations, workspaces, RBAC, tenant isolation tests.
+Phase 3 — Storage and datasets: Storage adapters, safe upload, dataset registry/versioning, previews, Bronze layer.
+Phase 4 — Analytics and ETL: Profiling, quality, EDA, statistics, ETL, lineage, Parquet Silver/Gold layers.
+Phase 5 — ML and jobs: Regression, classification, clustering, anomaly detection, forecasting, worker orchestration and job center.
+Phase 6 — AI and reports: Ask Your Data, evidence validation, Gemini integration, caching, exports and document processing.
+Phase 7 — SaaS controls: Plans, quotas, usage metering, notifications, audit logs, admin console, checkout integration point.
+Phase 8 — Hardening: End-to-end tests, accessibility, performance, security review, migration documentation, deployment and backup/restore.
+13. Migration and Scope Rules
+This is a clean implementation based on the existing README requirements, not a direct conversion of Streamlit components into React.
+Preserve user-visible functionality and analytical semantics. Where the README is ambiguous, document the decision rather than silently changing behavior.
+Do not claim feature parity until acceptance tests pass. Maintain a feature traceability checklist from each FR requirement to implementation and tests.
+Avoid hard-coded plan limits, duplicate business logic, fake analytics results, placeholder success states, and frontend-only security checks.
+Keep core calculations deterministic and testable. LLMs explain evidence; they do not replace calculation engines.
+Hadoop/HDFS, payment checkout, cloud storage, and online AI depend on correct environment configuration and must report unavailable dependencies honestly.
+The README mentions both 16/17 pages and 35/50 test cases in different sections. Treat these as inconsistent historical counts; inventory the actual screens/tests during discovery rather than assuming a single count.
+14. Environment Configuration (Proposed)
+# ApplicationAPP_ENV=developmentWEB_ORIGIN=http://localhost:3000API_BASE_URL=http://localhost:8000SECRET_KEY=replace-with-a-strong-random-secret# DatabaseDATABASE_URL=sqlite:///./data/metadata/lumina.db# Production example: postgresql+psycopg://user:password@host:5432/lumina# StorageSTORAGE_BACKEND=LOCALLOCAL_STORAGE_ROOT=./data/workspacesS3_ENDPOINT_URL=S3_BUCKET_NAME=lumina-analytics-lakehouseAWS_ACCESS_KEY_ID=AWS_SECRET_ACCESS_KEY=# AI (optional for core analytics)GEMINI_API_KEY=# Jobs and securityMAX_WORKERS=4ENABLE_RATE_LIMITING=true
+15. Key Decisions to Confirm Before Implementation
+Whether authentication uses secure server-managed sessions or a token-based scheme; prefer secure HTTP-only cookies for a same-site web deployment unless a clear requirement dictates otherwise.
+Whether Redis/Celery is needed immediately or the initial database-backed worker is sufficient.
+Which charting library will be the default (Plotly.js offers rich analytics charts; Recharts may be simpler for standard dashboards).
+Exact six data-quality dimensions and scoring formula.
+Exact file-size and quota values for each plan, and whether the README's 500 MB ingestion claim overrides plan-specific upload caps.
+Which payment provider, if any, will be integrated.
+Supported document formats and precise meaning of offline capability when remote AI/cloud services are unavailable.
+16. Definition of Done
+The rebuild is ready for release only when all required modules have implemented API/UI flows, tenant and role checks are enforced server-side, core analytics outputs are verified against test fixtures, long-running work is handled by persistent jobs, required exports open correctly, no-key core analytics mode works, configured integrations fail safely, and the documented acceptance suite passes. Any incomplete or externally dependent feature must be identified explicitly.

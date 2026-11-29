@@ -1,0 +1,19 @@
+
+> lumina-analytics@0.1.0 dev
+> next dev --webpack
+
+▲ Next.js 16.4.0 (webpack)
+- Local:         http://localhost:3000
+- Network:       http://192.168.1.8:3000
+✓ Ready in 1391ms
+⚠ Attempted to load @next/swc-win32-x64-msvc, but an error occurred: \\?\D:\Projects\V 2 Lumina\node_modules\@next\swc-win32-x64-msvc\next-swc.win32-x64-msvc.node is not a valid Win32 application.
+\\?\D:\Projects\V 2 Lumina\node_modules\@next\swc-win32-x64-msvc\next-swc.win32-x64-msvc.node
+✓ Running next.config.ts took 422ms
+  Skipping creating a lockfile at D:\Projects\V 2 Lumina\.next\dev\lock because we're using WASM bindings
+
+○ Compiling /page ...
+ GET /auth/register 200 in 3.6s (next.js: 1032ms, application-code: 2.6s)
+ GET / 200 in 3.7s (next.js: 1034ms, application-code: 2.7s)
+ GET / 200 in 877ms (next.js: 12ms, application-code: 865ms)
+ GET / 200 in 485ms (next.js: 7ms, application-code: 477ms)
+ GET / 200 in 471ms (next.js: 3ms, application-code: 468ms)
