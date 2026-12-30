@@ -30,6 +30,8 @@ from app.services.profiling_service import (
     _safe_float,
     _safe_int,
 )
+from app.services.dtypes import is_text
+from app.services.quality_scoring import score_quality
 from app.services.storage import BaseStorageService
 
 
@@ -149,7 +151,7 @@ def _check_completeness(df: pd.DataFrame) -> List[Dict[str, Any]]:
         ))
 
     # Check 4: Empty strings and whitespace
-    for col in df.select_dtypes(include=["object"]).columns:
+    for col in [c for c in df.columns if is_text(df[c])]:
         str_series = df[col].dropna().astype(str)
         if len(str_series) == 0:
             continue
@@ -302,7 +304,7 @@ def _check_validity(df: pd.DataFrame) -> List[Dict[str, Any]]:
                         ))
 
         # Check 9: Mixed types within a column
-        if col_type == "categorical" and df[col].dtype == object:
+        if col_type == "categorical" and is_text(df[col]):
             non_null = df[col].dropna()
             if len(non_null) > 10:
                 types_seen = set()
@@ -338,7 +340,7 @@ def _check_consistency(df: pd.DataFrame) -> List[Dict[str, Any]]:
     """Checks for formatting inconsistencies."""
     checks: List[Dict[str, Any]] = []
 
-    for col in df.select_dtypes(include=["object"]).columns:
+    for col in [c for c in df.columns if is_text(df[c])]:
         non_null = df[col].dropna().astype(str)
         if len(non_null) < 2:
             continue
@@ -560,6 +562,7 @@ def run_quality_checks(
         "failed": failed,
         "not_applicable": na_count,
         "checks": all_checks,
+        "quality": score_quality(df),
         "is_sampled": is_sampled,
         "sample_size": sample_size,
         "duration_seconds": duration,

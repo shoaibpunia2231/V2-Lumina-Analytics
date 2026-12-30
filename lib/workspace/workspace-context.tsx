@@ -12,6 +12,8 @@ interface WorkspaceContextValue {
   activeRole: WorkspaceRole;
   user: AuthUserProfile | null;
   loading: boolean;
+  /** Why the profile could not be loaded, when the server did not reject the session. */
+  loadError: string | null;
   switchWorkspace: (workspaceId: string) => void;
   createWorkspace: (name: string, description?: string) => Promise<void>;
   refreshContext: () => Promise<void>;
@@ -27,6 +29,7 @@ const WorkspaceContext = React.createContext<WorkspaceContextValue>({
   activeRole: "VIEWER",
   user: null,
   loading: true,
+  loadError: null,
   switchWorkspace: () => {},
   createWorkspace: async () => {},
   refreshContext: async () => {},
@@ -43,6 +46,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [activeWorkspaceId, setActiveWorkspaceId] = React.useState<string>("");
   const [user, setUser] = React.useState<AuthUserProfile | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
 
   const loadContext = React.useCallback(async () => {
     setLoading(true);
@@ -54,6 +58,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
       if (profileRes?.success && profileRes.data) {
         setUser(profileRes.data);
+        setLoadError(null);
+      } else {
+        setLoadError(profileRes?.message || "Your profile could not be loaded.");
+        return;
       }
 
       const list = Array.isArray(wsList) ? wsList : [];
@@ -108,7 +116,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [workspaces, activeWorkspaceId]
   );
 
-  const activeRole: WorkspaceRole = (activeWorkspace?.role as WorkspaceRole) || "MEMBER";
+  const activeRole: WorkspaceRole = (activeWorkspace?.role as WorkspaceRole) || "VIEWER";
   const canManageMembers = activeRole === "OWNER" || activeRole === "ADMIN";
   const canWriteAnalytics = activeRole === "OWNER" || activeRole === "ADMIN" || activeRole === "MEMBER";
   const isViewer = activeRole === "VIEWER";
@@ -122,6 +130,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         activeRole,
         user,
         loading,
+        loadError,
         switchWorkspace,
         createWorkspace,
         refreshContext: loadContext,

@@ -3,7 +3,8 @@ import uuid
 from typing import Optional, Tuple
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
 from app.core.security import (
@@ -11,8 +12,11 @@ from app.core.security import (
     verify_password,
     generate_session_token,
     hash_session_token,
+    password_needs_rehash,
+    run_dummy_password_check,
 )
 from app.db.models.user import User
+from app.db.models.password_reset import PasswordResetToken
 from app.db.models.session import UserSession
 from app.db.models.billing import WorkspaceSubscription, SubscriptionStatus
 from app.schemas.auth import UserRegisterRequest
@@ -52,8 +56,15 @@ def register_new_user(
         account_status="active",
         is_email_verified=False,
     )
-    db.add(new_user)
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(new_user)
+    except IntegrityError:
+        # Lost a race against a concurrent registration for the same address.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A user with this email address already exists.",
+        )
 
     # 4. Provision initial workspace & membership
     ws = create_workspace_for_user(
@@ -62,9 +73,12 @@ def register_new_user(
         name=reg_data.workspace_name,
     )
 
-    # 5. Provision initial plan subscription
+    # 5. Provision initial plan subscription. Paid plans need a checkout; only the
+    #    development/test mock billing provider may grant them at registration.
     plan_slug = (reg_data.plan or "starter").strip().lower()
-    plan = EntitlementService.get_plan_by_slug(db, plan_slug)
+    if settings.is_production or (settings.BILLING_PROVIDER or "mock").lower() != "mock":
+        plan_slug = "starter"
+    plan = EntitlementService.get_plan_by_slug(db, plan_slug) or EntitlementService.get_plan_by_slug(db, "starter")
     if plan:
         now = datetime.now(timezone.utc)
         sub = WorkspaceSubscription(
@@ -100,6 +114,7 @@ def authenticate_user(
     ).scalar_one_or_none()
 
     if not user:
+        run_dummy_password_check(password)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -117,6 +132,11 @@ def authenticate_user(
             detail="This account is currently inactive or suspended.",
         )
 
+    # Transparently move legacy bcrypt accounts to Argon2id.
+    if password_needs_rehash(user.hashed_password):
+        user.hashed_password = get_password_hash(password)
+        db.commit()
+
     return user
 
 
@@ -125,6 +145,7 @@ def create_user_session(
     user_id: uuid.UUID,
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
+    remember_me: bool = True,
 ) -> Tuple[str, UserSession]:
     """
     Creates a new persistent session for a user.
@@ -132,7 +153,8 @@ def create_user_session(
     """
     raw_token = generate_session_token()
     token_hash = hash_session_token(raw_token)
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=settings.SESSION_EXPIRE_SECONDS)
+    lifetime = settings.SESSION_EXPIRE_SECONDS if remember_me else settings.SESSION_EXPIRE_SECONDS_SHORT
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=lifetime)
 
     session = UserSession(
         id=uuid.uuid4(),
@@ -214,3 +236,85 @@ def revoke_session_token(
         db.commit()
         return True
     return False
+
+
+def revoke_all_user_sessions(db: Session, user_id: uuid.UUID) -> int:
+    """Signs the user out everywhere. The caller commits."""
+    result = db.execute(
+        update(UserSession)
+        .where(UserSession.user_id == user_id, UserSession.is_revoked == False)
+        .values(is_revoked=True)
+    )
+    return int(result.rowcount or 0)
+
+
+# At most this many reset emails per account within one token lifetime.
+_MAX_ACTIVE_RESET_TOKENS = 3
+
+
+def issue_password_reset(db: Session, email: str, ip_address: Optional[str] = None) -> Optional[Tuple[User, str]]:
+    """
+    Creates a single-use reset token. Returns (user, raw_token), or None when no email
+    should be sent; callers must not expose the difference to the client.
+    """
+    user = db.scalar(select(User).where(User.email == email.strip().lower()))
+    if not user or user.account_status != "active":
+        return None
+
+    now = datetime.now(timezone.utc)
+    lifetime = timedelta(minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES)
+    recent = db.scalar(
+        select(func.count(PasswordResetToken.id)).where(
+            PasswordResetToken.user_id == user.id, PasswordResetToken.created_at > now - lifetime
+        )
+    )
+    if (recent or 0) >= _MAX_ACTIVE_RESET_TOKENS:
+        return None
+
+    raw_token = generate_session_token()
+    db.add(
+        PasswordResetToken(
+            user_id=user.id,
+            token_hash=hash_session_token(raw_token),
+            expires_at=now + lifetime,
+            ip_address=ip_address[:45] if ip_address else None,
+        )
+    )
+    db.commit()
+    return user, raw_token
+
+
+def reset_password_with_token(db: Session, raw_token: str, new_password: str) -> User:
+    """
+    Consumes a reset token, stores the new password and revokes every session.
+    Unknown, expired and already used tokens are indistinguishable to the caller.
+    """
+    now = datetime.now(timezone.utc)
+    # The conditional UPDATE makes consumption atomic: two parallel requests cannot both win.
+    user_id = db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.token_hash == hash_session_token(raw_token),
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+        )
+        .values(used_at=now)
+        .returning(PasswordResetToken.user_id)
+    ).scalar_one_or_none()
+    user = db.get(User, user_id) if user_id else None
+    if not user or user.account_status != "active":
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This password reset link is invalid or has expired. Please request a new one.",
+        )
+
+    user.hashed_password = get_password_hash(new_password)
+    db.execute(
+        update(PasswordResetToken)
+        .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
+        .values(used_at=now)
+    )
+    revoke_all_user_sessions(db, user.id)
+    db.commit()
+    return user

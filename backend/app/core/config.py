@@ -2,6 +2,7 @@ from typing import List, Optional, Union
 from pydantic import AnyHttpUrl, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 import os
+import re
 from pathlib import Path
 
 
@@ -22,8 +23,8 @@ class Settings(BaseSettings):
     PORT: int = 8000
 
     # PostgreSQL Database
-    DATABASE_URL: str = "postgresql://postgres:1234@localhost:5432/lumina_dev"
-    TEST_DATABASE_URL: str = "postgresql://postgres:1234@localhost:5432/lumina_test"
+    DATABASE_URL: str = "postgresql://postgres@localhost:5432/lumina_dev"
+    TEST_DATABASE_URL: str = "postgresql://postgres@localhost:5432/lumina_test"
 
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 20
@@ -32,7 +33,10 @@ class Settings(BaseSettings):
     # Session Security
     SESSION_SECRET_KEY: str = "lumina-local-dev-session-secret-key-at-least-32-bytes-long!"
     SESSION_COOKIE_NAME: str = "lumina_session"
-    SESSION_EXPIRE_SECONDS: int = 604800  # 7 days
+    SESSION_EXPIRE_SECONDS: int = 604800  # 7 days, used with "remember me"
+    SESSION_EXPIRE_SECONDS_SHORT: int = 43200  # 12 hours, used without "remember me"
+    PASSWORD_RESET_EXPIRE_MINUTES: int = 15
+    FRONTEND_BASE_URL: str = "http://localhost:3000"  # Base for links in outgoing emails
     SESSION_COOKIE_HTTPONLY: bool = True
     SESSION_COOKIE_SAMESITE: str = "lax"  # 'lax', 'strict', or 'none'
     SESSION_COOKIE_SECURE: bool = False  # False in dev (HTTP), True in prod (HTTPS)
@@ -147,6 +151,7 @@ class Settings(BaseSettings):
     ML_DEFAULT_CV_FOLDS: int = 5                   # Default cross-validation folds
     ML_MAX_TUNING_TRIALS: int = 20                 # Upper bound on hyperparameter tuning trials
     ML_TRAINING_TIMEOUT_SECONDS: int = 300         # Maximum training duration per run
+    WORKFLOW_STALE_MINUTES: int = 60               # An active workflow without progress for this long counts as interrupted
     ML_PREDICTION_MAX_BATCH_SIZE: int = 10_000     # Maximum rows in a single batch prediction
 
     # Phase 9: AI Insights, Ask Data, and Executive Summaries
@@ -195,6 +200,31 @@ class Settings(BaseSettings):
         p.mkdir(parents=True, exist_ok=True)
         return p
 
+    def validate_runtime_config(self) -> None:
+        """Checks required in every environment; fails startup with a clear message."""
+        errors: List[str] = []
+        if not self.DATABASE_URL.startswith("postgresql"):
+            errors.append("DATABASE_URL must be set to a postgresql:// connection string.")
+        if self.SESSION_COOKIE_SAMESITE.lower() not in ("lax", "strict", "none"):
+            errors.append("SESSION_COOKIE_SAMESITE must be 'lax', 'strict' or 'none'.")
+        if self.SESSION_COOKIE_SAMESITE.lower() == "none" and not self.SESSION_COOKIE_SECURE:
+            errors.append("SESSION_COOKIE_SAMESITE=none requires SESSION_COOKIE_SECURE=true.")
+        if not self.SESSION_COOKIE_HTTPONLY:
+            errors.append("SESSION_COOKIE_HTTPONLY must be true.")
+        if min(self.SESSION_EXPIRE_SECONDS, self.SESSION_EXPIRE_SECONDS_SHORT, self.PASSWORD_RESET_EXPIRE_MINUTES) <= 0:
+            errors.append("Session and password reset lifetimes must be positive.")
+        if self.EMAIL_PROVIDER == "smtp" and not self.SMTP_HOST:
+            errors.append("SMTP_HOST is required when EMAIL_PROVIDER=smtp.")
+        if self.EMAIL_PROVIDER == "resend" and not self.RESEND_API_KEY:
+            errors.append("RESEND_API_KEY is required when EMAIL_PROVIDER=resend.")
+        if errors:
+            raise ValueError("Invalid configuration: " + " | ".join(errors))
+
+    @staticmethod
+    def _is_placeholder(value: Optional[str]) -> bool:
+        lowered = re.sub(r"[-_ ]", "", (value or "").lower())
+        return any(m in lowered for m in ("luminalocaldev", "changethis", "changeme", "replacewith"))
+
     def validate_production_config(self) -> None:
         """
         Validates critical security configuration at startup in production mode.
@@ -209,22 +239,26 @@ class Settings(BaseSettings):
         if (
             not self.SESSION_SECRET_KEY
             or len(self.SESSION_SECRET_KEY) < 32
-            or "lumina-local-dev" in self.SESSION_SECRET_KEY
-            or "change-this" in self.SESSION_SECRET_KEY
+            or self._is_placeholder(self.SESSION_SECRET_KEY)
         ):
             errors.append("SESSION_SECRET_KEY must be replaced with a secure >=32-byte production secret.")
         if (
             not self.CSRF_SECRET_KEY
             or len(self.CSRF_SECRET_KEY) < 32
-            or "lumina-local-dev" in self.CSRF_SECRET_KEY
-            or "change-this" in self.CSRF_SECRET_KEY
+            or self._is_placeholder(self.CSRF_SECRET_KEY)
         ):
             errors.append("CSRF_SECRET_KEY must be replaced with a secure >=32-byte production secret.")
         if not self.SESSION_COOKIE_SECURE:
             errors.append("SESSION_COOKIE_SECURE must be true in production (HTTPS).")
         if not self.CORS_ORIGINS or "*" in self.CORS_ORIGINS:
             errors.append("CORS_ORIGINS must specify explicit allowed HTTPS origins without wildcards in production.")
-        if ":1234@" in self.DATABASE_URL or "postgres:postgres@" in self.DATABASE_URL:
+        if self.FRONTEND_BASE_URL.startswith("http://"):
+            errors.append("FRONTEND_BASE_URL must be the public https:// address in production.")
+        if (
+            ":1234@" in self.DATABASE_URL
+            or "postgres:postgres@" in self.DATABASE_URL
+            or self._is_placeholder(self.DATABASE_URL)
+        ):
             errors.append("DATABASE_URL must not use default local development credentials in production.")
         if self.BILLING_PROVIDER == "stripe" and (not self.BILLING_SECRET_KEY or not self.BILLING_WEBHOOK_SECRET):
             errors.append("BILLING_SECRET_KEY and BILLING_WEBHOOK_SECRET are required when BILLING_PROVIDER=stripe.")

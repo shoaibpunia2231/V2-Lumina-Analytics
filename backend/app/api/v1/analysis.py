@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.errors import public_error
 from app.api.deps import (
     RequestMetadata,
     get_current_user,
@@ -111,11 +112,11 @@ async def run_dataset_profiling(
     try:
         metrics = await asyncio.to_thread(profile_dataset, dataset, columns)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Profiling failed: {str(e)[:200]}",
+            detail=f"Profiling failed: {public_error(e)}",
         )
 
     # Persist analysis result
@@ -265,11 +266,11 @@ async def run_quality_assessment(
     try:
         quality_res = await asyncio.to_thread(assess_data_quality, dataset, categories)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Quality assessment failed: {str(e)[:200]}",
+            detail=f"Quality assessment failed: {public_error(e)}",
         )
 
     record = AnalysisResult(
@@ -440,11 +441,11 @@ async def run_exploratory_analysis(
             run_eda, dataset, body.analysis_type, body.columns, body.config
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"EDA execution failed: {str(e)[:200]}",
+            detail=f"EDA execution failed: {public_error(e)}",
         )
 
     record = AnalysisResult(
@@ -583,11 +584,11 @@ async def run_correlation_analysis(
     try:
         corr_res = await asyncio.to_thread(compute_correlation, dataset, cols, method)
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Correlation analysis failed: {str(e)[:200]}",
+            detail=f"Correlation analysis failed: {public_error(e)}",
         )
 
     record = AnalysisResult(
@@ -667,11 +668,11 @@ async def run_distribution_analysis(
             compute_distribution, dataset, body.column, body.bins, body.top_n
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Distribution analysis failed: {str(e)[:200]}",
+            detail=f"Distribution analysis failed: {public_error(e)}",
         )
 
     record = AnalysisResult(
@@ -751,11 +752,11 @@ async def run_relationship_analysis(
             compute_relationship, dataset, body.column_x, body.column_y, body.sample_size
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Relationship analysis failed: {str(e)[:200]}",
+            detail=f"Relationship analysis failed: {public_error(e)}",
         )
 
     record = AnalysisResult(

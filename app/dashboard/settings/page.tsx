@@ -294,7 +294,7 @@ function SettingsContent() {
                   <div className="rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] p-4">
                     <span className="text-[#667085]">Storage Used</span>
                     <p className="mt-1 text-base font-semibold text-[#111827]">
-                      {billingData.usage?.storage?.used ?? 0} {billingData.usage?.storage?.unit || "MB"}
+                      {((billingData.usage?.storage?.used ?? 0) / 1048576).toFixed(2)} MB
                     </p>
                   </div>
                   <div className="rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] p-4">

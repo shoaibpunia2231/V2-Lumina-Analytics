@@ -104,7 +104,8 @@ def render_email_template(template_name: str, context: Dict[str, Any] | None = N
         body = (
             f"<p>Hello {user_name},</p>"
             "<p>A password reset was requested for your Lumina Analytics account.</p>"
-            "<p>If you did not request this change, please sign out active sessions and review your account security immediately.</p>"
+            f"<p>The link below works once and expires in {_esc(ctx.get('expires_minutes'), '15')} minutes.</p>"
+            "<p>If you did not request this, you can ignore this email. Your password has not changed.</p>"
         )
         html_body = _wrap_base_layout(
             heading="Password Reset Request",

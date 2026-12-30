@@ -3,6 +3,14 @@ from app.db.models.user import User
 from app.db.models.workspace import Workspace, WorkspaceStatus
 from app.db.models.membership import Membership, MembershipRole, MembershipStatus
 from app.db.models.session import UserSession
+from app.db.models.password_reset import PasswordResetToken
+from app.db.models.workflow import (
+    WorkflowExecution,
+    WorkflowPhaseExecution,
+    WorkflowPhase,
+    WorkflowStatus,
+    PhaseStatus,
+)
 from app.db.models.invitation import Invitation, InvitationStatus
 from app.db.models.audit_event import AuditEvent
 from app.db.models.resource import AnalysisResource
@@ -78,6 +86,12 @@ __all__ = [
     "MembershipRole",
     "MembershipStatus",
     "UserSession",
+    "PasswordResetToken",
+    "WorkflowExecution",
+    "WorkflowPhaseExecution",
+    "WorkflowPhase",
+    "WorkflowStatus",
+    "PhaseStatus",
     "Invitation",
     "InvitationStatus",
     "AuditEvent",

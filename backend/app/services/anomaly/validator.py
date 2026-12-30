@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from app.db.models.anomaly import AnomalyAlgorithm
+from app.services.dtypes import is_datetime_like
 
 
 class AnomalyValidationError(Exception):
@@ -40,17 +41,7 @@ def inspect_dataset_anomaly_schema(
         n_unique = int(s.nunique(dropna=True))
 
         is_numeric = pd.api.types.is_numeric_dtype(s)
-        is_datetime = pd.api.types.is_datetime64_any_dtype(s)
-
-        # Check if object/string might be datetime
-        if not is_datetime and (s.dtype == object or str(s.dtype) == "string"):
-            sample = s.dropna().head(20)
-            if not sample.empty:
-                try:
-                    pd.to_datetime(sample, errors="raise")
-                    is_datetime = True
-                except Exception:
-                    pass
+        is_datetime = is_datetime_like(s)
 
         # Identify constant columns
         is_constant = n_unique <= 1

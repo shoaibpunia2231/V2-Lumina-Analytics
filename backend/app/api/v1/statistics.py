@@ -10,7 +10,6 @@ All endpoints enforce:
 - Audit logging for all analysis actions
 - Optional asynchronous offloading via BackgroundTasks
 """
-import asyncio
 from typing import List, Optional
 import uuid
 
@@ -18,6 +17,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, s
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+from app.core.errors import public_error
 from app.api.deps import (
     RequestMetadata,
     get_current_user,
@@ -123,11 +123,11 @@ def _handle_execution(
             record_id=analysis_id,
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Statistical analysis failed: {str(e)[:200]}",
+            detail=f"Statistical analysis failed: {public_error(e)}",
         )
 
     log_audit_event(
@@ -155,7 +155,7 @@ def _handle_execution(
     response_model=StatisticalAnalysisResponse,
     summary="Request general statistical analyses (descriptive or distribution fitting)",
 )
-async def request_general_statistics(
+def request_general_statistics(
     dataset_id: uuid.UUID,
     body: GeneralStatisticsRequest,
     background_tasks: BackgroundTasks,
@@ -272,7 +272,7 @@ def get_analysis_by_id(
     response_model=StatisticalAnalysisResponse,
     summary="Compute confidence intervals for means, proportions, differences, or bootstrap",
 )
-async def compute_confidence_intervals(
+def compute_confidence_intervals(
     dataset_id: uuid.UUID,
     body: ConfidenceIntervalsRequest,
     background_tasks: BackgroundTasks,
@@ -316,7 +316,7 @@ async def compute_confidence_intervals(
     response_model=StatisticalAnalysisResponse,
     summary="Execute hypothesis test (t-test, ANOVA, chi-square, Wilcoxon, Mann-Whitney, etc.)",
 )
-async def execute_hypothesis_test(
+def execute_hypothesis_test(
     dataset_id: uuid.UUID,
     body: HypothesisTestRequest,
     background_tasks: BackgroundTasks,
@@ -362,7 +362,7 @@ async def execute_hypothesis_test(
     response_model=StatisticalAnalysisResponse,
     summary="Compute advanced correlation matrix with p-values, sample sizes, and CIs",
 )
-async def execute_correlation_analysis(
+def execute_correlation_analysis(
     dataset_id: uuid.UUID,
     body: CorrelationAnalysisRequest,
     background_tasks: BackgroundTasks,
@@ -409,7 +409,7 @@ async def execute_correlation_analysis(
     response_model=StatisticalAnalysisResponse,
     summary="Fit simple or multiple OLS linear regression with comprehensive diagnostics",
 )
-async def execute_regression_analysis(
+def execute_regression_analysis(
     dataset_id: uuid.UUID,
     body: RegressionAnalysisRequest,
     background_tasks: BackgroundTasks,
@@ -454,7 +454,7 @@ async def execute_regression_analysis(
     response_model=StatisticalAnalysisResponse,
     summary="Compare numerical measurements across groups (ANOVA / Kruskal-Wallis & post-hoc)",
 )
-async def execute_group_comparisons(
+def execute_group_comparisons(
     dataset_id: uuid.UUID,
     body: GroupComparisonRequest,
     background_tasks: BackgroundTasks,

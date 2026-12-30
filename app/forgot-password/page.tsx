@@ -12,7 +12,7 @@ export default function ForgotPasswordPage() {
   return (
     <AuthLayout
       brandHeadline="Secure Access Recovery for Enterprise Workspaces."
-      brandSubtext="Password reset tokens are cryptographically signed, single-use, and expire automatically after 15 minutes to safeguard enterprise lakehouse data."
+      brandSubtext="Password reset links are random, work once, and expire automatically."
     >
       <ForgotPasswordForm />
     </AuthLayout>

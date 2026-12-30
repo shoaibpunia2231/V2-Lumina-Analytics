@@ -22,6 +22,7 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.errors import public_error
 from app.core.logging import logger
 from app.db.models.dataset import Dataset, DatasetFormat, DatasetStatus
 from app.db.models.etl import EtlPipeline, EtlPipelineRun, PipelineRunStatus
@@ -274,7 +275,7 @@ def execute_etl_run(
             mime_type="application/vnd.apache.parquet",
             storage_key=storage_rel_key,
             file_size_bytes=file_size_bytes,
-            checksum_sha256="etl_generated",
+            checksum_sha256=storage.get_checksum(storage_rel_key),
             status=DatasetStatus.READY,
             row_count=total_rows_out,
             column_count=len(df.columns),
@@ -349,7 +350,7 @@ def execute_etl_run(
                 pass
 
         run.status = PipelineRunStatus.FAILED
-        run.error_message = str(e)[:1000]
+        run.error_message = public_error(e)
         run.step_results = step_results
         run.completed_at = datetime.now(timezone.utc)
         run.duration_seconds = round(time.time() - start_time, 3)

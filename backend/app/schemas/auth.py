@@ -1,13 +1,15 @@
 from datetime import datetime
 import uuid
 from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationInfo, field_validator
+
+from app.core.passwords import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, password_policy_error
 
 
 class UserRegisterRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=255, description="Full name of user")
     email: EmailStr = Field(..., description="User email address")
-    password: str = Field(..., min_length=8, max_length=128, description="Password (min 8 characters)")
+    password: str = Field(..., description=f"Password (min {PASSWORD_MIN_LENGTH} characters)")
     workspace_name: Optional[str] = Field(None, max_length=255, description="Optional custom workspace name")
     plan: Optional[str] = Field(None, description="Selected subscription plan")
     agreed_to_terms: Optional[bool] = Field(None, description="Terms acceptance")
@@ -25,10 +27,47 @@ class UserRegisterRequest(BaseModel):
             raise ValueError("Full name cannot be empty")
         return cleaned
 
+    @field_validator("password")
+    @classmethod
+    def enforce_password_policy(cls, v: str, info: ValidationInfo) -> str:
+        error = password_policy_error(v, email=info.data.get("email"), full_name=info.data.get("full_name"))
+        if error:
+            raise ValueError(error)
+        return v
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr = Field(..., description="Account email address")
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class ForgotPasswordResponse(BaseModel):
+    message: str
+    email_delivery_enabled: bool = Field(
+        ..., description="False when this server has no email provider configured (same for every address)."
+    )
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=20, max_length=200, description="Single-use reset token")
+    password: str = Field(..., description="New password")
+
+    @field_validator("password")
+    @classmethod
+    def enforce_password_policy(cls, v: str) -> str:
+        error = password_policy_error(v)
+        if error:
+            raise ValueError(error)
+        return v
+
 
 class UserLoginRequest(BaseModel):
     email: EmailStr = Field(..., description="User email address")
-    password: str = Field(..., min_length=1, max_length=128, description="User password")
+    password: str = Field(..., min_length=1, max_length=PASSWORD_MAX_LENGTH, description="User password")
     remember_me: Optional[bool] = Field(False, description="Remember session preference")
 
     @field_validator("email")

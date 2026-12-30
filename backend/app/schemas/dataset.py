@@ -51,6 +51,7 @@ class DatasetResponse(BaseModel):
     column_count: Optional[int] = None
     schema_metadata: Optional[List[Dict[str, Any]]] = None
     active_version: int
+    quality_score: Optional[float] = Field(None, description="Overall score of the latest quality check of this version, if any")
     created_at: datetime
     updated_at: datetime
 

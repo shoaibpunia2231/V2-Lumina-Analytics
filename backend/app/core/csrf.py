@@ -10,6 +10,8 @@ from app.core.security import verify_csrf_token
 _CSRF_EXEMPT_PREFIXES = (
     "/api/v1/auth/login",
     "/api/v1/auth/register",
+    "/api/v1/auth/forgot-password",
+    "/api/v1/auth/reset-password",
     "/api/v1/billing/webhooks",
 )
 
@@ -36,20 +38,12 @@ def validate_csrf(request: Request) -> None:
     csrf_header = request.headers.get(settings.CSRF_HEADER_NAME)
 
     if not csrf_cookie or not csrf_header:
-        if settings.DEBUG:
-            origin = request.headers.get("origin") or request.headers.get("referer") or ""
-            if any(h in origin for h in ("localhost", "127.0.0.1", "192.168.")):
-                return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="CSRF token missing from cookie or request header.",
         )
 
     if not verify_csrf_token(csrf_header, csrf_cookie):
-        if settings.DEBUG:
-            origin = request.headers.get("origin") or request.headers.get("referer") or ""
-            if any(h in origin for h in ("localhost", "127.0.0.1", "192.168.")):
-                return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid CSRF token.",

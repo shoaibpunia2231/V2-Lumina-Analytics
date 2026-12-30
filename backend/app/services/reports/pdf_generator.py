@@ -51,6 +51,19 @@ def _clean_text(text: Optional[str]) -> str:
     return text
 
 
+def _facts(*pairs: tuple) -> str:
+    """'Label: <b>value</b>' items; the values are escaped, the bold tags are not."""
+    return "  *  ".join(f"{label}: <b>{_clean_text(str(value))}</b>" for label, value in pairs)
+
+
+def _num(value: Any, digits: int = 2) -> str:
+    return "n/a" if value is None else f"{float(value):.{digits}f}"
+
+
+def _percent(value: Any) -> str:
+    return "not measured" if value is None else f"{float(value):.1f}%"
+
+
 def _png_to_flowable(png_bytes: Optional[bytes], max_width: float = 500.0) -> Optional[Image]:
     """Converts raw PNG bytes into a proportionally scaled ReportLab Image flowable."""
     if not png_bytes:
@@ -239,42 +252,75 @@ class PDFReportGenerator:
             bottomMargin=54,
         )
 
+        data, wants = self.data, self.data.wants
         story: List[Any] = []
-        self._build_cover_page(story)
-        story.append(PageBreak())
+        if wants("cover"):
+            self._build_cover_page(story)
+            story.append(PageBreak())
 
-        if self.data.executive_summary:
-            self._build_executive_summary_section(story)
+        # Section, whether it has content, how to draw it, and what to say when a chosen one is empty.
+        summary = data.executive_summary or {}
+        sections = [
+            ("executive_summary", summary, self._build_executive_summary_section, "Executive Summary",
+             "The executive summary was switched off for this report, or no dataset was chosen."),
+            ("dataset_overview", data.dataset_info or data.schema_columns or data.data_preview,
+             self._build_dataset_overview_section, "Dataset Overview", "No dataset was chosen for this report."),
+            ("data_quality", data.quality or data.profiling or data.column_completeness,
+             self._build_data_quality_section, "Data Quality", "No quality results are available."),
+            ("eda", data.histograms or data.categorical_stats, self._build_eda_visuals_section,
+             "Exploratory Data Analysis", "The dataset has no columns that can be charted."),
+            ("statistical_analysis", data.numeric_stats or data.correlation_matrix, self._build_statistics_correlation_section,
+             "Statistical Summary", "The dataset has no numeric columns, so there are no statistics."),
+            ("anomaly_detection", data.anomaly_summary, self._build_anomaly_section, "Anomaly Detection",
+             "No anomaly detection has been run for this dataset version yet. Run it, then generate this report again."),
+            ("machine_learning", data.ml_summary, self._build_machine_learning_section, "Machine Learning",
+             "No model has been trained for this dataset version yet. Train one, then generate this report again."),
+            ("forecasting", data.forecast_summary, self._build_forecasting_section, "Forecasting",
+             "No forecast has been made for this dataset version yet. Create one, then generate this report again."),
+            ("ai_insights", data.ai_insights, self._build_ai_insights_section, "AI Insights",
+             "No insights are stored for this dataset version, or they were switched off for this report."),
+            ("recommendations", self._recommendations(), self._build_recommendations_section, "Recommendations",
+             "No recommendations are available for this dataset version."),
+        ]
+        for section_id, content, build, title, empty in sections:
+            if not wants(section_id):
+                continue
+            if content:
+                build(story)
+            elif data.included_sections is not None:
+                self._build_empty_section(story, title, empty)
 
-        if self.data.dataset_info or self.data.schema_columns or self.data.data_preview:
-            self._build_dataset_overview_section(story)
-
-        if self.data.quality or self.data.profiling or self.data.column_completeness:
-            self._build_data_quality_section(story)
-
-        if self.data.histograms or self.data.categorical_stats:
-            self._build_eda_visuals_section(story)
-
-        if self.data.numeric_stats or self.data.correlation_matrix:
-            self._build_statistics_correlation_section(story)
-
-        if self.data.ml_summary:
-            self._build_machine_learning_section(story)
-
-        if self.data.anomaly_summary:
-            self._build_anomaly_section(story)
-
-        if self.data.forecast_summary:
-            self._build_forecasting_section(story)
-
-        if self.data.ai_insights:
-            self._build_ai_insights_section(story)
-
-        self._build_governance_lineage_section(story)
+        if wants("methodology") or not story:
+            self._build_governance_lineage_section(story)
 
         doc.build(story, canvasmaker=NumberedCanvas)
         buffer.seek(0)
         return buffer.getvalue()
+
+    def _recommendations(self) -> List[str]:
+        """Recommendations of the summary, then the actions suggested by the insights."""
+        found = (self.data.executive_summary or {}).get("recommendations") or []
+        found = [found] if isinstance(found, str) else [str(item) for item in found]
+        found += [str(i["recommended_action"]) for i in self.data.ai_insights if i.get("recommended_action")]
+        return list(dict.fromkeys(found))[:10]
+
+    def _build_recommendations_section(self, story: List[Any]):
+        num = self._next_num()
+        story.append(Paragraph(f"{num}. Recommendations", self.styles["ReportSectionHeading"]))
+        story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#CBD5E1"), spaceAfter=8))
+        for item in self._recommendations():
+            story.append(Paragraph(f"- {_clean_text(item)}", self.styles["ReportBullet"]))
+        story.append(Spacer(1, 12))
+
+    def _build_empty_section(self, story: List[Any], title: str, message: str):
+        """A chosen section without results says so instead of silently missing."""
+        num = self._next_num()
+        story.append(KeepTogether([
+            Paragraph(f"{num}. {title}", self.styles["ReportSectionHeading"]),
+            HRFlowable(width="100%", thickness=1, color=colors.HexColor("#CBD5E1"), spaceAfter=8),
+            Paragraph(message, self.styles["ReportBody"]),
+            Spacer(1, 12),
+        ]))
 
     def _build_cover_page(self, story: List[Any]):
         story.append(Spacer(1, 36))
@@ -291,7 +337,7 @@ class PDFReportGenerator:
         ))
 
         story.append(Paragraph(_clean_text(self.title), self.styles["ReportCoverTitle"]))
-        sub = f"Type: {self.report_type.replace('_', ' ').title()}  *  Automated Intelligence Artifact"
+        sub = f"Type: {self.report_type}  *  Automated Intelligence Artifact"
         story.append(Paragraph(_clean_text(sub), self.styles["ReportCoverSubtitle"]))
 
         story.append(HRFlowable(
@@ -307,14 +353,14 @@ class PDFReportGenerator:
         ds_ver = ds_info.get("version") or 1
         rows_cnt = ds_info.get("row_count") or 0
         cols_cnt = ds_info.get("column_count") or len(self.data.schema_columns) or 0
-        comp_score = (self.data.quality or {}).get("completeness_score", 100.0)
+        comp_score = (self.data.quality or {}).get("completeness_score")
         now_str = datetime.now(timezone.utc).strftime("%B %d, %Y - %H:%M UTC")
 
         # KPI Strip on Cover
         kpi_data = [[
             Paragraph(f"<b>{rows_cnt:,}</b><br/><font size='7.5' color='#64748B'>TOTAL RECORDS</font>", self.styles["ReportCoverMeta"]),
             Paragraph(f"<b>{cols_cnt}</b><br/><font size='7.5' color='#64748B'>FEATURES / COLUMNS</font>", self.styles["ReportCoverMeta"]),
-            Paragraph(f"<b>{comp_score:.1f}%</b><br/><font size='7.5' color='#64748B'>COMPLETENESS</font>", self.styles["ReportCoverMeta"]),
+            Paragraph(f"<b>{_percent(comp_score)}</b><br/><font size='7.5' color='#64748B'>COMPLETENESS</font>", self.styles["ReportCoverMeta"]),
             Paragraph(f"<b>{len(self.data.histograms)} / {len(self.data.categorical_stats)}</b><br/><font size='7.5' color='#64748B'>NUM / CAT CHARTS</font>", self.styles["ReportCoverMeta"]),
         ]]
         kpi_table = Table(kpi_data, colWidths=[126, 126, 126, 126])
@@ -364,15 +410,6 @@ class PDFReportGenerator:
                     story.append(Paragraph(f"* {_clean_text(txt)}", self.styles["ReportBullet"]))
             elif isinstance(findings, str):
                 story.append(Paragraph(_clean_text(findings), self.styles["ReportBody"]))
-
-        if es.get("recommendations"):
-            story.append(Paragraph("Strategic Recommendations", self.styles["ReportSubHeading"]))
-            recs = es["recommendations"]
-            if isinstance(recs, list):
-                for r in recs:
-                    story.append(Paragraph(f"- {_clean_text(r)}", self.styles["ReportBullet"]))
-            elif isinstance(recs, str):
-                story.append(Paragraph(_clean_text(recs), self.styles["ReportBody"]))
 
         story.append(Spacer(1, 12))
 
@@ -445,13 +482,14 @@ class PDFReportGenerator:
         story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#CBD5E1"), spaceAfter=8))
 
         q = self.data.quality or {}
-        comp_score = float(q.get("completeness_score", 100.0))
-        valid_score = float(q.get("validity_score", 100.0))
+        comp_score = q.get("completeness_score")
 
         q_rows = [
             [Paragraph("<b>Quality Dimension</b>", self.styles["TableHeader"]), Paragraph("<b>Score / Value</b>", self.styles["TableHeader"])],
-            [Paragraph("Overall Completeness Score", self.styles["TableCell"]), Paragraph(f"{comp_score:.1f}%", self.styles["TableCell"])],
-            [Paragraph("Overall Validity Score", self.styles["TableCell"]), Paragraph(f"{valid_score:.1f}%", self.styles["TableCell"])],
+            [Paragraph("Overall Completeness Score", self.styles["TableCell"]), Paragraph(_percent(comp_score), self.styles["TableCell"])],
+            [Paragraph("Uniqueness Score", self.styles["TableCell"]), Paragraph(_percent(q.get("uniqueness_score")), self.styles["TableCell"])],
+            [Paragraph("Validity Score", self.styles["TableCell"]), Paragraph(_percent(q.get("validity_score")), self.styles["TableCell"])],
+            [Paragraph("Consistency Score", self.styles["TableCell"]), Paragraph(_percent(q.get("consistency_score")), self.styles["TableCell"])],
             [Paragraph("Duplicate Rows Detected", self.styles["TableCell"]), Paragraph(f"{int(q.get('duplicate_count', 0)):,}", self.styles["TableCell"])],
             [Paragraph("Missing Value Cells", self.styles["TableCell"]), Paragraph(f"{int(q.get('missing_cells_count', 0)):,}", self.styles["TableCell"])],
         ]
@@ -466,7 +504,7 @@ class PDFReportGenerator:
             if flow:
                 story.append(Spacer(1, 10))
                 story.append(flow)
-        else:
+        elif comp_score is not None:
             drawing = Drawing(504, 50)
             drawing.add(Rect(0, 20, 504, 18, fillColor=colors.HexColor("#E2E8F0"), strokeColor=None))
             fill_width = max(5, int(504 * (min(100.0, comp_score) / 100.0)))
@@ -572,7 +610,11 @@ class PDFReportGenerator:
 
         ml = self.data.ml_summary or {}
         story.append(Paragraph(
-            _clean_text(f"Task: <b>{str(ml.get('task_type', 'N/A')).title()}</b>  *  Target: <b>{ml.get('target_column', 'N/A')}</b>  *  Evaluated Models: <b>{ml.get('models_evaluated_count', 0)}</b>"),
+            _facts(
+                ("Task", str(ml.get("task_type", "N/A")).title()),
+                ("Target", ml.get("target_column", "N/A")),
+                ("Evaluated Models", ml.get("models_evaluated_count", 0)),
+            ),
             self.styles["ReportBody"],
         ))
 
@@ -593,8 +635,8 @@ class PDFReportGenerator:
             for m in leaderboard[:6]:
                 l_rows.append([
                     Paragraph(_clean_text(str(m.get("algorithm", "")).upper()), self.styles["TableCell"]),
-                    Paragraph(f"{float(m.get('primary_metric_value') or 0):.4f}", self.styles["TableCell"]),
-                    Paragraph(f"{float(m.get('training_time_seconds') or 0):.2f}s", self.styles["TableCell"]),
+                    Paragraph(_num(m.get("primary_metric_value"), 4), self.styles["TableCell"]),
+                    Paragraph(_num(m.get("training_time_seconds")), self.styles["TableCell"]),
                 ])
             t = Table(l_rows, colWidths=[204, 150, 150])
             t.setStyle(self._standard_table_style())
@@ -609,7 +651,11 @@ class PDFReportGenerator:
 
         an = self.data.anomaly_summary or {}
         story.append(Paragraph(
-            _clean_text(f"Algorithm: <b>{str(an.get('algorithm', 'N/A')).upper()}</b>  *  Total Examined: <b>{(an.get('total_observations') or 0):,}</b>  *  Flagged Outliers: <b>{an.get('anomaly_count', 0)} ({float(an.get('anomaly_percentage') or 0):.2f}%)</b>"),
+            _facts(
+                ("Algorithm", str(an.get("algorithm", "N/A")).upper()),
+                ("Total Examined", f"{(an.get('total_observations') or 0):,}"),
+                ("Flagged Outliers", f"{an.get('anomaly_count', 0)} ({float(an.get('anomaly_percentage') or 0):.2f}%)"),
+            ),
             self.styles["ReportBody"],
         ))
 
@@ -648,7 +694,11 @@ class PDFReportGenerator:
 
         fc = self.data.forecast_summary or {}
         story.append(Paragraph(
-            _clean_text(f"Target: <b>{fc.get('target_column', 'N/A')}</b>  *  Algorithm: <b>{str(fc.get('algorithm', 'N/A')).upper()}</b>  *  Horizon: <b>{fc.get('forecast_horizon', 0)} periods</b>"),
+            _facts(
+                ("Target", fc.get("target_column", "N/A")),
+                ("Algorithm", str(fc.get("algorithm", "N/A")).upper()),
+                ("Horizon", f"{fc.get('forecast_horizon', 0)} periods"),
+            ),
             self.styles["ReportBody"],
         ))
 
@@ -664,19 +714,23 @@ class PDFReportGenerator:
             f_rows = [[
                 Paragraph("<b>Timestamp</b>", self.styles["TableHeader"]),
                 Paragraph("<b>Point Type</b>", self.styles["TableHeader"]),
+                Paragraph("<b>Observed</b>", self.styles["TableHeader"]),
                 Paragraph("<b>Forecast</b>", self.styles["TableHeader"]),
                 Paragraph("<b>Lower 95%</b>", self.styles["TableHeader"]),
                 Paragraph("<b>Upper 95%</b>", self.styles["TableHeader"]),
             ]]
-            for p in samples[:8]:
+            # Upcoming values matter most here; the chart shows the observed history.
+            upcoming = [p for p in samples if p.get("point_type") != "historical"] or samples
+            for p in upcoming[:12]:
                 f_rows.append([
                     Paragraph(_clean_text(p.get("timestamp", "N/A")[:10] if p.get("timestamp") else "N/A"), self.styles["TableCell"]),
                     Paragraph(_clean_text(p.get("point_type", "forecast")), self.styles["TableCell"]),
-                    Paragraph(f"{float(p.get('forecast_value') or 0):.2f}", self.styles["TableCell"]),
-                    Paragraph(f"{float(p.get('lower_bound') or 0):.2f}", self.styles["TableCellMuted"]),
-                    Paragraph(f"{float(p.get('upper_bound') or 0):.2f}", self.styles["TableCellMuted"]),
+                    Paragraph(_num(p.get("actual_value")), self.styles["TableCell"]),
+                    Paragraph(_num(p.get("forecast_value")), self.styles["TableCell"]),
+                    Paragraph(_num(p.get("lower_bound")), self.styles["TableCellMuted"]),
+                    Paragraph(_num(p.get("upper_bound")), self.styles["TableCellMuted"]),
                 ])
-            t = Table(f_rows, colWidths=[114, 90, 100, 100, 100])
+            t = Table(f_rows, colWidths=[94, 82, 82, 82, 82, 82])
             t.setStyle(self._standard_table_style())
             story.append(t)
 
@@ -693,9 +747,9 @@ class PDFReportGenerator:
             summary = ins.get("summary", "")
             action = ins.get("recommended_action", "")
 
-            story.append(Paragraph(_clean_text(f"[{cat_tag}] <b>{title}</b>"), self.styles["ReportSubHeading"]))
+            story.append(Paragraph(_facts((f"[{_clean_text(cat_tag)}]", title)), self.styles["ReportSubHeading"]))
             story.append(Paragraph(_clean_text(summary), self.styles["ReportBody"]))
-            if action:
+            if action and not self.data.wants("recommendations"):
                 story.append(Paragraph(f"<b>Recommended Action:</b> {_clean_text(action)}", self.styles["ReportBullet"]))
             story.append(Spacer(1, 5))
 

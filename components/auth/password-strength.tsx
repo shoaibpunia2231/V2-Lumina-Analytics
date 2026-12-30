@@ -1,5 +1,5 @@
 import * as React from "react";
-import { calculatePasswordStrength } from "@/lib/auth/auth-schemas";
+import { PASSWORD_MIN_LENGTH, calculatePasswordStrength } from "@/lib/auth/auth-schemas";
 import { cn } from "@/lib/utils";
 
 interface PasswordStrengthProps {
@@ -10,7 +10,8 @@ interface PasswordStrengthProps {
 export function PasswordStrength({ password = "", className }: PasswordStrengthProps) {
   if (!password) return null;
 
-  const { score, label, checks } = calculatePasswordStrength(password);
+  const { score, label } = calculatePasswordStrength(password);
+  const longEnough = password.length >= PASSWORD_MIN_LENGTH;
 
   const colors = [
     "bg-[#E7EAF0]",
@@ -37,20 +38,11 @@ export function PasswordStrength({ password = "", className }: PasswordStrengthP
         </span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono">
-        <span className={checks.length ? "text-[#16A34A]" : "text-[#98A2B3]"}>
-          {checks.length ? "✓" : "○"} 8+ chars
-        </span>
-        <span className={checks.hasMixedCase ? "text-[#16A34A]" : "text-[#98A2B3]"}>
-          {checks.hasMixedCase ? "✓" : "○"} Aa
-        </span>
-        <span className={checks.hasNumber ? "text-[#16A34A]" : "text-[#98A2B3]"}>
-          {checks.hasNumber ? "✓" : "○"} 0-9
-        </span>
-        <span className={checks.hasSpecial ? "text-[#16A34A]" : "text-[#98A2B3]"}>
-          {checks.hasSpecial ? "✓" : "○"} #$&amp;
-        </span>
-      </div>
+      <p className={cn("text-[11px]", longEnough ? "text-[#667085] dark:text-[#9CA3AF]" : "text-[#B45309] dark:text-[#FBBF24]")}>
+        {longEnough
+          ? "Longer is stronger. Avoid passwords you use elsewhere."
+          : `${password.length} of at least ${PASSWORD_MIN_LENGTH} characters`}
+      </p>
     </div>
   );
 }

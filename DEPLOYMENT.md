@@ -38,7 +38,13 @@ At startup (`backend/app/core/config.py -> Settings.validate_production_config`)
 3. `SESSION_COOKIE_SECURE` must be `true`.
 4. `DATABASE_URL` must not use default weak credentials (`postgres:1234`, `lumina_pass`).
 5. `CORS_ORIGINS` must list explicit origins (`*` wildcard is rejected across all environments).
-6. If `EMAIL_PROVIDER=smtp`, `SMTP_HOST` must be configured; if `EMAIL_PROVIDER=resend`, `RESEND_API_KEY` must be configured.
+6. If `EMAIL_PROVIDER=smtp`, `SMTP_HOST` must be configured; if `EMAIL_PROVIDER=resend`, `RESEND_API_KEY` must be configured. With `EMAIL_PROVIDER=mock` no email is delivered and users cannot reset a forgotten password.
+7. `FRONTEND_BASE_URL` must be the public `https://` address of the application (links in emails use it).
+
+### Limits to know before scaling out
+
+- The rate limiter and the sign-in lockout count per backend process. With several workers or servers each one counts separately; use a shared store or limit at the reverse proxy as well.
+- Analyses run in background threads of the backend process. A run interrupted by a restart can be repeated after `WORKFLOW_STALE_MINUTES` (default 60).
 
 ---
 
@@ -64,7 +70,7 @@ npm run dev
 
 ## 4. Running Locally / Staging on Linux or Containers (Docker Compose)
 
-1. Populate root `.env` with strong `POSTGRES_PASSWORD`, `SESSION_SECRET_KEY`, `CSRF_SECRET_KEY`, and your HTTPS domain in `CORS_ORIGINS` and `NEXT_PUBLIC_API_BASE_URL`.
+1. Populate root `.env` with strong `POSTGRES_PASSWORD`, `SESSION_SECRET_KEY`, `CSRF_SECRET_KEY`, and your HTTPS domain in `CORS_ORIGINS` and `FRONTEND_BASE_URL`. Leave `NEXT_PUBLIC_API_BASE_URL` empty so that the browser reaches the API through the frontend's own address.
 2. Build and start services:
 
 ```bash

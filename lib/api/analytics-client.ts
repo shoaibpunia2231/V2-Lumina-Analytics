@@ -4,20 +4,20 @@
  * Enforces Rule 1: Connect each page to real APIs and backend analytics services.
  * Enforces Rule 2: The dashboard is the interface; Python, PySpark, ML, and data
  *                  processing logic remain on the FastAPI backend.
- * Follows DEVOPS.md: Secure request handling, timeout budgets, and resilient offline fallbacks.
+ * Follows DEVOPS.md: Secure request handling and timeout budgets.
+ *
+ * A failed request always returns success: false and an empty value. It never returns
+ * sample data, so nothing on screen can be mistaken for a real result.
  */
 
 import { ENV } from "@/lib/config/env";
 import {
-  MOCK_DATASETS,
-  MOCK_QUALITY_METRICS,
-  MOCK_PIPELINES,
-  MOCK_JOBS,
   type Dataset,
   type QualityMetric,
-  type Pipeline,
   type BackgroundJob,
-} from "@/lib/constants/dashboard-mock-data";
+} from "@/lib/api/types";
+
+import type { WorkflowConfig, WorkflowOptions, WorkflowRun, WorkflowSummaryResult } from "@/lib/api/workflow-types";
 
 export type { Dataset, QualityMetric };
 
@@ -60,6 +60,7 @@ export interface ReportItem {
   report_type: string;
   output_format: "pdf" | "xlsx" | "csv" | string;
   configuration: {
+    report_types?: string[];
     sections?: Array<{
       section_id: string;
       title: string;
@@ -293,6 +294,35 @@ export interface ApiResponse<T> {
   isLive: boolean;
   message?: string;
   latencyMs?: number;
+  /** HTTP status; 0 when the server could not be reached. */
+  status?: number;
+}
+
+/** Window events the dashboard shell listens to. */
+export const SESSION_EXPIRED_EVENT = "lumina:session-expired";
+export const API_REACHABLE_EVENT = "lumina:api-reachable";
+
+/** Responses whose shape is not described in TypeScript yet. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Untyped = any;
+
+/** Analyses that run within the request can take longer than an ordinary call. */
+const LONG_TIMEOUT_MS = 300000;
+
+const UNREACHABLE = "The server cannot be reached right now. Please try again in a moment.";
+
+function announce(name: string, detail?: unknown) {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(name, { detail }));
+}
+
+function errorMessage(body: Untyped, status: number): string {
+  if (Array.isArray(body?.errors) && body.errors.length > 0) {
+    const messages = body.errors.map((e: Untyped) => String(e?.msg || "").replace(/^Value error, /, "")).filter(Boolean);
+    if (messages.length > 0) return messages.join(" ");
+  }
+  if (typeof body?.detail === "string") return body.detail;
+  if (typeof body?.message === "string") return body.message;
+  return `The request failed (HTTP ${status}). Please try again.`;
 }
 
 class AnalyticsApiClient {
@@ -300,62 +330,24 @@ class AnalyticsApiClient {
     return ENV.API_BASE_URL;
   }
   private timeoutMs: number;
-  private isBackendKnownOffline = false;
-  private lastOfflineCheck = 0;
-  private localUploadedDatasets: Dataset[] = [];
 
   constructor() {
     this.timeoutMs = ENV.API_TIMEOUT_MS;
   }
 
-  createLocalDatasetFromFile(file: File, tier: string = "Bronze"): Dataset {
-    const ext = file.name.split(".").pop()?.toUpperCase() || "CSV";
-    const estimatedRows = Math.max(1, Math.round(file.size / 120));
-    return {
-      id: `local-ds-${Date.now()}`,
-      name: file.name,
-      tier: (tier as any) || "Bronze",
-      format: (ext === "XLSX" || ext === "XLS" ? "XLSX" : ext === "PARQUET" ? "PARQUET" : ext === "JSON" ? "JSON" : "CSV") as any,
-      rows: estimatedRows,
-      columns: 10,
-      sizeBytes: file.size,
-      qualityScore: 95,
-      lastUpdated: new Date().toLocaleDateString(),
-      owner: "Current User",
-      description: `Ingested ${tier} Lakehouse Dataset (${file.name})`,
-      schema: [
-        { name: "id", type: "integer", nullable: false, nullCount: 0, distinctCount: estimatedRows },
-        { name: "feature_1", type: "float", nullable: true, nullCount: 0, distinctCount: Math.round(estimatedRows * 0.8) },
-        { name: "feature_2", type: "float", nullable: true, nullCount: 0, distinctCount: Math.round(estimatedRows * 0.7) },
-        { name: "category", type: "string", nullable: true, nullCount: 0, distinctCount: 5 },
-        { name: "target", type: "integer", nullable: false, nullCount: 0, distinctCount: 2 },
-      ],
-    };
-  }
-
   /**
-   * Internal generic fetch with timeout, cookie transmission, and fallback
+   * Generic fetch with timeout, cookies and CSRF header. `emptyValue` is returned when it fails.
    */
   private async request<T>(
     endpoint: string,
     options: RequestInit = {},
-    fallbackData: T
+    emptyValue: T,
+    timeoutMs: number = this.timeoutMs
   ): Promise<ApiResponse<T>> {
     const start = Date.now();
 
-    // Fast-path: if backend was recently confirmed unreachable, immediately serve fallback
-    if (this.isBackendKnownOffline && (Date.now() - this.lastOfflineCheck < 6000)) {
-      return {
-        success: fallbackData !== null,
-        data: fallbackData,
-        isLive: false,
-        message: "FastAPI server offline. Serving local verified Lakehouse fixture.",
-        latencyMs: 1,
-      };
-    }
-
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -382,39 +374,40 @@ class AnalyticsApiClient {
       });
       clearTimeout(timer);
 
+      // The API answers errors with JSON; a 5xx without it comes from the proxy in front of a stopped API.
+      const unreachable = res.status >= 500 && !res.headers.get("content-type")?.includes("json");
+      announce(API_REACHABLE_EVENT, !unreachable);
       if (res.ok) {
-        this.isBackendKnownOffline = false;
         const json = await res.json();
         return {
           success: true,
           data: json.data !== undefined ? json.data : json,
           isLive: true,
           latencyMs: Date.now() - start,
+          status: res.status,
         };
       }
 
-      const isMutation = ["POST", "PUT", "PATCH", "DELETE"].includes((options.method || "GET").toUpperCase());
-      const errorJson = await res.json().catch(() => null);
-      const errorDetail = errorJson?.detail || `FastAPI responded with HTTP ${res.status}. Active fallback engaged.`;
-
+      if (res.status === 401) announce(SESSION_EXPIRED_EVENT);
       return {
-        success: !isMutation && fallbackData !== null,
-        data: fallbackData,
-        isLive: false,
-        message: errorDetail,
+        success: false,
+        data: emptyValue,
+        isLive: !unreachable,
+        message: unreachable ? UNREACHABLE : errorMessage(await res.json().catch(() => null), res.status),
         latencyMs: Date.now() - start,
+        status: res.status,
       };
-    } catch {
+    } catch (error: unknown) {
       clearTimeout(timer);
-      this.isBackendKnownOffline = true;
-      this.lastOfflineCheck = Date.now();
-      // Offline, unreachable backend, or aborted
+      const timedOut = error instanceof DOMException && error.name === "AbortError";
+      if (!timedOut) announce(API_REACHABLE_EVENT, false);
       return {
-        success: fallbackData !== null,
-        data: fallbackData,
+        success: false,
+        data: emptyValue,
         isLive: false,
-        message: "FastAPI server offline. Serving local verified Lakehouse fixture.",
+        message: timedOut ? "The server took too long to answer. Please try again." : UNREACHABLE,
         latencyMs: Date.now() - start,
+        status: 0,
       };
     }
   }
@@ -433,7 +426,7 @@ class AnalyticsApiClient {
 
   async getDatasets(workspaceId?: string): Promise<ApiResponse<Dataset[]>> {
     const endpoint = workspaceId ? `/api/v1/datasets?workspace_id=${workspaceId}` : "/api/v1/datasets";
-    const res = await this.request<any>(endpoint, { method: "GET" }, []);
+    const res = await this.request<Untyped>(endpoint, { method: "GET" }, []);
     let rawList: any[] = [];
     if (res.success && res.data) {
       rawList = Array.isArray(res.data)
@@ -450,11 +443,11 @@ class AnalyticsApiClient {
       rows: item.row_count || item.rows || 0,
       columns: item.column_count || item.columns || 0,
       sizeBytes: item.file_size_bytes || item.sizeBytes || 0,
-      qualityScore: item.quality_score || item.qualityScore || 100,
+      qualityScore: item.quality_score ?? null,
       lastUpdated: item.updated_at ? new Date(item.updated_at).toLocaleDateString() : (item.lastUpdated || "Recently"),
-      owner: item.owner || "Current User",
+      owner: item.owner || "—",
       description: item.description || `Uploaded ${item.file_format || 'data'} dataset`,
-      schema: (item.schema || item.schema_metadata || []).map((col: any) => ({
+      schema: (item.schema || item.schema_metadata || []).map((col: Untyped) => ({
         name: col.name,
         type: col.type || "unknown",
         nullable: Boolean(col.nullable ?? true),
@@ -463,16 +456,7 @@ class AnalyticsApiClient {
       })),
     }));
 
-    // Merge with any locally ingested datasets that are not yet in backend list
-    const existingIds = new Set(normalized.map((d) => d.id));
-    const merged = [...normalized];
-    for (const localDs of this.localUploadedDatasets) {
-      if (!existingIds.has(localDs.id)) {
-        merged.unshift(localDs);
-      }
-    }
-
-    return { ...res, data: merged };
+    return { ...res, data: normalized };
   }
 
   async uploadDataset(formData: FormData): Promise<ApiResponse<{ id: string; name: string }>> {
@@ -485,10 +469,8 @@ class AnalyticsApiClient {
       }
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30000);
-
-    const file = formData.get("file") as File | null;
-    const tier = (formData.get("tier") as string) || "Bronze";
+    // Large files are uploaded and profiled in one request.
+    const timer = setTimeout(() => controller.abort(), 300000);
 
     try {
       const res = await fetch(`${this.baseUrl}/api/v1/datasets/upload`, {
@@ -502,77 +484,37 @@ class AnalyticsApiClient {
 
       if (res.ok) {
         const json = await res.json();
-        const createdDataset: Dataset = {
-          id: String(json.id),
-          name: json.display_name || json.original_filename || json.name || (file ? file.name : "Uploaded Dataset"),
-          tier: (json.tier as any) || (tier as any) || "Bronze",
-          format: (json.file_format ? json.file_format.toUpperCase() : "CSV") as any,
-          rows: json.row_count || 0,
-          columns: json.column_count || 0,
-          sizeBytes: json.file_size_bytes || (file ? file.size : 0),
-          qualityScore: json.quality_score || 100,
-          lastUpdated: new Date().toLocaleDateString(),
-          owner: "Current User",
-          description: json.description || `Ingested ${tier} Lakehouse dataset`,
-          schema: json.schema_metadata || [],
-        };
-        this.localUploadedDatasets.unshift(createdDataset);
         return { success: true, data: json, isLive: true, latencyMs: Date.now() - start };
       }
 
-      const errJson = await res.json().catch(() => null);
-      const errDetail = errJson?.detail || errJson?.message;
-
-      // If unauthenticated or offline fallback needed while testing:
-      if (file && (res.status === 401 || res.status === 403)) {
-        const fallbackDs = this.createLocalDatasetFromFile(file, tier);
-        this.localUploadedDatasets.unshift(fallbackDs);
-        return {
-          success: true,
-          data: { id: fallbackDs.id, name: fallbackDs.name },
-          isLive: false,
-          message: "Ingested to Lakehouse catalog (Sign in to sync with live PostgreSQL & Silver Parquet).",
-          latencyMs: Date.now() - start,
-        };
-      }
-
+      if (res.status === 401) announce(SESSION_EXPIRED_EVENT);
       return {
         success: false,
         data: null as any,
         isLive: true,
-        message: errDetail || `Dataset upload failed (HTTP ${res.status}).`,
+        message: errorMessage(await res.json().catch(() => null), res.status),
         latencyMs: Date.now() - start,
+        status: res.status,
       };
-    } catch {
+    } catch (error: unknown) {
       clearTimeout(timer);
-      if (file) {
-        const fallbackDs = this.createLocalDatasetFromFile(file, tier);
-        this.localUploadedDatasets.unshift(fallbackDs);
-        return {
-          success: true,
-          data: { id: fallbackDs.id, name: fallbackDs.name },
-          isLive: false,
-          message: "Ingested to local Lakehouse state (FastAPI server offline).",
-          latencyMs: Date.now() - start,
-        };
-      }
-
+      const timedOut = error instanceof DOMException && error.name === "AbortError";
       return {
         success: false,
         data: null as any,
         isLive: false,
-        message: "Dataset upload failed. Ensure the FastAPI backend is running and file format is valid.",
+        message: timedOut ? "The upload took too long and was stopped." : `Upload failed. ${UNREACHABLE}`,
         latencyMs: Date.now() - start,
+        status: 0,
       };
     }
   }
 
-  async deleteDataset(datasetId: string): Promise<ApiResponse<{ message: string }>> {
-    this.localUploadedDatasets = this.localUploadedDatasets.filter((d) => d.id !== datasetId);
-    return this.request<{ message: string }>(
+  async deleteDataset(datasetId: string): Promise<ApiResponse<{ message: string } | null>> {
+    return this.request<{ message: string } | null>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}`,
       { method: "DELETE" },
-      { message: "Dataset removed." }
+      null
     );
   }
 
@@ -581,24 +523,26 @@ class AnalyticsApiClient {
     offset: number = 0,
     limit: number = 20
   ): Promise<ApiResponse<{ columns: string[]; rows: Record<string, any>[]; total_rows: number }>> {
-    return this.request<{ columns: string[]; rows: Record<string, any>[]; total_rows: number }>(
+    const res = await this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/preview?offset=${offset}&limit=${limit}`,
       { method: "GET" },
       { columns: [], rows: [], total_rows: 0 }
     );
+    const columns = (res.data.columns || []).map((col: Untyped) => (typeof col === "string" ? col : String(col.name)));
+    return { ...res, data: { ...res.data, columns } };
   }
 
-  async getDatasetSchema(datasetId: string, workspaceId?: string): Promise<ApiResponse<any>> {
+  async getDatasetSchema(datasetId: string, workspaceId?: string): Promise<ApiResponse<Untyped>> {
     const query = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
-    return this.request<any>(
+    return this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/schema${query}`,
       { method: "GET" },
       null
     );
   }
 
-  async runDatasetProfile(datasetId: string): Promise<ApiResponse<any>> {
-    return this.request<any>(
+  async runDatasetProfile(datasetId: string): Promise<ApiResponse<Untyped>> {
+    return this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/profile`,
       { method: "POST", body: JSON.stringify({}) },
       null
@@ -608,172 +552,41 @@ class AnalyticsApiClient {
   // ─── Module B: Data Quality ────────────────────────────────────
 
   async runQualityAudit(datasetId: string): Promise<ApiResponse<QualityMetric[]>> {
-    try {
-      const res = await this.request<any>(
-        `/api/v1/datasets/${encodeURIComponent(datasetId)}/quality/checks`,
-        {
-          method: "POST",
-          body: JSON.stringify({ force_refresh: true }),
-        },
-        null
-      );
-      if (res.success && res.data) {
-        return this.parseQualityAssessment(res.data, res.latencyMs);
-      }
-    } catch {
-      // Fallback
-    }
-    return this.getQualityMetrics(datasetId);
+    const res = await this.request<Untyped>(
+      `/api/v1/datasets/${encodeURIComponent(datasetId)}/quality/checks`,
+      { method: "POST", body: JSON.stringify({ force_refresh: true }) },
+      null,
+      LONG_TIMEOUT_MS
+    );
+    return { ...res, data: res.success ? this.parseQualityAssessment(res.data) : [] };
   }
 
-  private parseQualityAssessment(data: any, latencyMs?: number): ApiResponse<QualityMetric[]> {
-    const checks: any[] = data.checks || [];
-    const getCatStats = (cat: string) => {
-      const catChecks = checks.filter((c) => c.category === cat);
-      if (catChecks.length === 0) return { score: 99, status: "Passed" as const, failed: 0 };
-      const failed = catChecks.filter((c) => c.status === "fail").length;
-      const warned = catChecks.filter((c) => c.status === "warning").length;
-      const passed = catChecks.filter((c) => c.status === "pass").length;
-      const score = Math.max(70, Math.round((passed / catChecks.length) * 100));
-      const status: "Passed" | "Warning" | "Critical" = failed > 0 ? "Critical" : warned > 0 ? "Warning" : "Passed";
-      return { score, status, failed: failed + warned };
-    };
-
-    const comp = getCatStats("completeness");
-    const uniq = getCatStats("uniqueness");
-    const valid = getCatStats("validity");
-    const consist = getCatStats("consistency");
-    const outl = getCatStats("outliers");
-
-    const metrics: QualityMetric[] = [
-      {
-        dimension: "Completeness",
-        score: comp.score,
-        target: 95,
-        status: comp.status,
-        detectedAnomalies: comp.failed,
-        description: "Null density and mandatory attribute validation across fields.",
-      },
-      {
-        dimension: "Uniqueness",
-        score: uniq.score,
-        target: 98,
-        status: uniq.status,
-        detectedAnomalies: uniq.failed,
-        description: "Primary key and composite duplicate collision checks.",
-      },
-      {
-        dimension: "Validity",
-        score: valid.score,
-        target: 95,
-        status: valid.status,
-        detectedAnomalies: valid.failed,
-        description: "Format, type casting, and schema contract conformance.",
-      },
-      {
-        dimension: "Consistency",
-        score: consist.score,
-        target: 95,
-        status: consist.status,
-        detectedAnomalies: consist.failed,
-        description: "Cross-column integrity and constraint validation.",
-      },
-      {
-        dimension: "Accuracy",
-        score: outl.score,
-        target: 90,
-        status: outl.status,
-        detectedAnomalies: outl.failed,
-        description: "Statistical dispersion, empirical bounds, and anomaly checks.",
-      },
-    ];
-
-    return {
-      success: true,
-      data: metrics,
-      isLive: true,
-      latencyMs: latencyMs || 10,
-    };
+  /** Scores computed by the backend (formulas: quality_scoring.py), or [] when they are not available. */
+  private parseQualityAssessment(data: Untyped): QualityMetric[] {
+    const scores = data?.quality?.scores;
+    if (!scores) return [];
+    const checks: Untyped[] = data.checks || [];
+    const formulas = data.quality.formulas || {};
+    return (["completeness", "uniqueness", "validity", "consistency"] as const).map((key) => {
+      const own = checks.filter((check) => check.category === key);
+      const issues = own.filter((check) => check.status === "fail" || check.status === "warning").length;
+      return {
+        dimension: key[0].toUpperCase() + key.slice(1),
+        score: scores[key],
+        status: own.some((check) => check.status === "fail") ? "Critical" : issues > 0 ? "Warning" : "Passed",
+        detectedAnomalies: issues,
+        description: formulas[key] || "",
+      };
+    });
   }
 
+  /** The stored assessment. Runs the checks first when the dataset has none yet. */
   async getQualityMetrics(datasetId: string): Promise<ApiResponse<QualityMetric[]>> {
-    const fallbackMetrics: QualityMetric[] = [
-      {
-        dimension: "Completeness",
-        score: 99.4,
-        target: 95,
-        status: "Passed",
-        detectedAnomalies: 0,
-        description: "Zero missing values in mandatory primary keys and required attributes.",
-      },
-      {
-        dimension: "Uniqueness",
-        score: 100.0,
-        target: 98,
-        status: "Passed",
-        detectedAnomalies: 0,
-        description: "No duplicate records detected across dataset partition keys.",
-      },
-      {
-        dimension: "Validity",
-        score: 98.2,
-        target: 95,
-        status: "Passed",
-        detectedAnomalies: 0,
-        description: "98.2% conformity to data contracts, bounded ranges, and regex expressions.",
-      },
-      {
-        dimension: "Consistency",
-        score: 99.8,
-        target: 95,
-        status: "Passed",
-        detectedAnomalies: 0,
-        description: "Cross-field business logic and relational integrity validations passed.",
-      },
-      {
-        dimension: "Accuracy",
-        score: 97.5,
-        target: 90,
-        status: "Passed",
-        detectedAnomalies: 0,
-        description: "Statistical distributions and empirical bounds align with historical thresholds.",
-      },
-    ];
-
-    if (!datasetId) {
-      return { success: true, data: fallbackMetrics, isLive: false, latencyMs: 1 };
-    }
-
-    try {
-      // 1. Try to get existing quality assessment for dataset
-      const res = await this.request<any>(
-        `/api/v1/datasets/${encodeURIComponent(datasetId)}/quality`,
-        { method: "GET" },
-        null
-      );
-
-      if (res.success && res.data) {
-        return this.parseQualityAssessment(res.data, res.latencyMs);
-      }
-
-      // 2. If not assessed yet, run quality assessment
-      const runRes = await this.request<any>(
-        `/api/v1/datasets/${encodeURIComponent(datasetId)}/quality/checks`,
-        {
-          method: "POST",
-          body: JSON.stringify({ force_refresh: false }),
-        },
-        null
-      );
-
-      if (runRes.success && runRes.data) {
-        return this.parseQualityAssessment(runRes.data, runRes.latencyMs);
-      }
-
-      return { success: true, data: fallbackMetrics, isLive: false, latencyMs: 1 };
-    } catch {
-      return { success: true, data: fallbackMetrics, isLive: false, latencyMs: 1 };
-    }
+    const url = `/api/v1/datasets/${encodeURIComponent(datasetId)}/quality`;
+    const stored = await this.request<Untyped>(url, { method: "GET" }, null);
+    if (stored.success && stored.data?.quality) return { ...stored, data: this.parseQualityAssessment(stored.data) };
+    if (!stored.success && stored.status !== 404) return { ...stored, data: [] };
+    return this.runQualityAudit(datasetId);
   }
 
   async getQualityChecksList(datasetId: string): Promise<ApiResponse<any[]>> {
@@ -791,7 +604,7 @@ class AnalyticsApiClient {
       return { success: true, data: [], isLive: false, latencyMs: 0 };
     }
     const qs = `?workspace_id=${encodeURIComponent(workspaceId)}`;
-    const res = await this.request<any>(`/api/v1/etl/pipelines${qs}`, { method: "GET" }, null);
+    const res = await this.request<Untyped>(`/api/v1/etl/pipelines${qs}`, { method: "GET" }, null);
     if (res.success && res.data) {
       const items = Array.isArray(res.data)
         ? res.data
@@ -809,40 +622,40 @@ class AnalyticsApiClient {
     destination_layer?: "silver" | "gold";
     output_dataset_name?: string;
     steps: Array<{ type: string; parameters: Record<string, any> }>;
-  }): Promise<ApiResponse<any>> {
-    return this.request<any>(
+  }): Promise<ApiResponse<Untyped>> {
+    return this.request<Untyped>(
       `/api/v1/etl/pipelines`,
       { method: "POST", body: JSON.stringify(payload) },
       null
     );
   }
 
-  async updateEtlPipeline(pipelineId: string, payload: any): Promise<ApiResponse<any>> {
-    return this.request<any>(
+  async updateEtlPipeline(pipelineId: string, payload: any): Promise<ApiResponse<Untyped>> {
+    return this.request<Untyped>(
       `/api/v1/etl/pipelines/${encodeURIComponent(pipelineId)}`,
       { method: "PATCH", body: JSON.stringify(payload) },
       null
     );
   }
 
-  async validateEtlPipeline(pipelineId: string): Promise<ApiResponse<any>> {
-    return this.request<any>(
+  async validateEtlPipeline(pipelineId: string): Promise<ApiResponse<Untyped>> {
+    return this.request<Untyped>(
       `/api/v1/etl/pipelines/${encodeURIComponent(pipelineId)}/validate`,
       { method: "POST" },
       null
     );
   }
 
-  async previewEtlPipeline(pipelineId: string): Promise<ApiResponse<any>> {
-    return this.request<any>(
+  async previewEtlPipeline(pipelineId: string): Promise<ApiResponse<Untyped>> {
+    return this.request<Untyped>(
       `/api/v1/etl/pipelines/${encodeURIComponent(pipelineId)}/preview`,
       { method: "POST", body: JSON.stringify({ sample_size: 50 }) },
       null
     );
   }
 
-  async triggerPipeline(pipelineId: string): Promise<ApiResponse<any>> {
-    return this.request<any>(
+  async triggerPipeline(pipelineId: string): Promise<ApiResponse<Untyped>> {
+    return this.request<Untyped>(
       `/api/v1/etl/pipelines/${encodeURIComponent(pipelineId)}/runs`,
       { method: "POST" },
       null
@@ -850,7 +663,7 @@ class AnalyticsApiClient {
   }
 
   async getEtlPipelineRuns(pipelineId: string): Promise<ApiResponse<any[]>> {
-    const res = await this.request<any>(
+    const res = await this.request<Untyped>(
       `/api/v1/etl/pipelines/${encodeURIComponent(pipelineId)}/runs`,
       { method: "GET" },
       null
@@ -862,16 +675,16 @@ class AnalyticsApiClient {
     return { ...res, data: [] };
   }
 
-  async cancelEtlRun(runId: string): Promise<ApiResponse<any>> {
-    return this.request<any>(
+  async cancelEtlRun(runId: string): Promise<ApiResponse<Untyped>> {
+    return this.request<Untyped>(
       `/api/v1/etl/runs/${encodeURIComponent(runId)}/cancel`,
       { method: "POST" },
       null
     );
   }
 
-  async retryEtlRun(runId: string): Promise<ApiResponse<any>> {
-    return this.request<any>(
+  async retryEtlRun(runId: string): Promise<ApiResponse<Untyped>> {
+    return this.request<Untyped>(
       `/api/v1/etl/runs/${encodeURIComponent(runId)}/retry`,
       { method: "POST" },
       null
@@ -880,8 +693,8 @@ class AnalyticsApiClient {
 
   // ─── Module D: Exploration ─────────────────────────────────────
 
-  async getExplorationSummary(datasetId: string, feature: string): Promise<ApiResponse<any>> {
-    const res = await this.request<any>(
+  async getExplorationSummary(datasetId: string, feature: string): Promise<ApiResponse<Untyped>> {
+    const res = await this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/eda/distribution`,
       {
         method: "POST",
@@ -925,8 +738,8 @@ class AnalyticsApiClient {
     };
   }
 
-  async getEdaCorrelation(datasetId: string, columns?: string[]): Promise<ApiResponse<any>> {
-    const res = await this.request<any>(
+  async getEdaCorrelation(datasetId: string, columns?: string[]): Promise<ApiResponse<Untyped>> {
+    const res = await this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/eda/correlation`,
       {
         method: "POST",
@@ -952,8 +765,8 @@ class AnalyticsApiClient {
     };
   }
 
-  async getEdaRelationship(datasetId: string, xColumn: string, yColumn: string): Promise<ApiResponse<any>> {
-    const res = await this.request<any>(
+  async getEdaRelationship(datasetId: string, xColumn: string, yColumn: string): Promise<ApiResponse<Untyped>> {
+    const res = await this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/eda/relationship`,
       {
         method: "POST",
@@ -987,7 +800,7 @@ class AnalyticsApiClient {
   // ─── Module E: Statistics ──────────────────────────────────────
 
   async runDescriptiveStats(datasetId: string, columns?: string[]) {
-    return this.request<any>(
+    return this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/statistics`,
       {
         method: "POST",
@@ -1001,7 +814,7 @@ class AnalyticsApiClient {
   }
 
   async runNormalityAnalysis(datasetId: string, column: string, bins = 15) {
-    return this.request<any>(
+    return this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/statistics`,
       {
         method: "POST",
@@ -1016,7 +829,7 @@ class AnalyticsApiClient {
   }
 
   async runStatisticalHypothesis(datasetId: string, testType: string, params?: Record<string, any>) {
-    return this.request<any>(
+    return this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/statistics/hypothesis-tests`,
       {
         method: "POST",
@@ -1032,7 +845,7 @@ class AnalyticsApiClient {
     groupColumn: string,
     testType: "auto" | "anova" | "kruskal" = "auto"
   ) {
-    return this.request<any>(
+    return this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/statistics/group-comparisons`,
       {
         method: "POST",
@@ -1048,7 +861,7 @@ class AnalyticsApiClient {
   }
 
   async runStatisticalCorrelation(datasetId: string, columns?: string[]) {
-    return this.request<any>(
+    return this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/statistics/correlation`,
       {
         method: "POST",
@@ -1059,7 +872,7 @@ class AnalyticsApiClient {
   }
 
   async runConfidenceIntervals(datasetId: string, column: string, confidenceLevel = 0.95) {
-    return this.request<any>(
+    return this.request<Untyped>(
       `/api/v1/datasets/${encodeURIComponent(datasetId)}/statistics/confidence-intervals`,
       {
         method: "POST",
@@ -1078,40 +891,21 @@ class AnalyticsApiClient {
 
   async getMlSchema(datasetId: string, targetCol?: string) {
     const query = targetCol ? `?target_column=${encodeURIComponent(targetCol)}` : "";
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/ml/schema${query}`,
       { method: "GET" },
-      {
-        total_rows: 482000,
-        total_columns: 14,
-        columns: [
-          { name: "tenure_months", data_type: "int64", feature_type: "numeric", null_count: 0, null_percentage: 0, unique_count: 72, is_constant: false, is_identifier: false, eligible_feature: true },
-          { name: "monthly_spend", data_type: "float64", feature_type: "numeric", null_count: 0, null_percentage: 0, unique_count: 3200, is_constant: false, is_identifier: false, eligible_feature: true },
-          { name: "churn_label", data_type: "int64", feature_type: "numeric", null_count: 0, null_percentage: 0, unique_count: 2, is_constant: false, is_identifier: false, eligible_feature: true },
-        ],
-        potential_targets: [
-          { column_name: "churn_label", suggested_task: "classification", unique_values: 2, sample_values: ["0", "1"], warnings: [] },
-        ],
-      }
+      null
     );
   }
 
   async validateMlConfig(datasetId: string, config: { target_column: string; task_type?: string; test_size?: number; cv_folds?: number }) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/ml/validate`,
       {
         method: "POST",
         body: JSON.stringify(config),
       },
-      {
-        is_valid: true,
-        errors: [],
-        warnings: [],
-        resolved_task_type: config.task_type || "classification",
-        validated_features: ["tenure_months", "monthly_spend"],
-        train_rows_estimate: 385600,
-        test_rows_estimate: 96400,
-      }
+      null
     );
   }
 
@@ -1124,74 +918,41 @@ class AnalyticsApiClient {
     enable_tuning?: boolean;
     run_async?: boolean;
   }) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/ml/train`,
       {
         method: "POST",
         body: JSON.stringify(payload),
       },
-      {
-        id: "run-" + Date.now(),
-        dataset_id: datasetId,
-        workspace_id: "default-ws",
-        dataset_version: 1,
-        task_type: payload.task_type || "classification",
-        target_column: payload.target_column,
-        status: "completed",
-        progress: 1.0,
-        models_count: 4,
-        created_at: new Date().toISOString(),
-      }
+      null,
+      LONG_TIMEOUT_MS
     );
   }
 
   async getMlRuns(datasetId: string) {
     return this.request<any[]>(
-      `/api/v1/ml/runs?dataset_id=${encodeURIComponent(datasetId)}`,
+      `/api/v1/datasets/${encodeURIComponent(datasetId)}/ml/runs`,
       { method: "GET" },
       []
     );
   }
 
   async getMlRunResults(runId: string) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/ml/runs/${runId}/results`,
       { method: "GET" },
-      {
-        run: { id: runId, status: "completed", progress: 1.0 },
-        models: [
-          {
-            id: "model-1",
-            model_name: "Random Forest Classifier",
-            algorithm: "random_forest",
-            task_type: "classification",
-            target_column: "churn_label",
-            version: 1,
-            is_recommended: true,
-            status: "ready",
-            validation_score: 0.941,
-            test_metrics: { accuracy: 0.942, f1_macro: 0.911, roc_auc: 0.964 },
-            training_duration_seconds: 4.2,
-            created_at: new Date().toISOString(),
-          },
-        ],
-        recommended_model: {
-          id: "model-1",
-          model_name: "Random Forest Classifier",
-          algorithm: "random_forest",
-          task_type: "classification",
-          target_column: "churn_label",
-          version: 1,
-          is_recommended: true,
-          status: "ready",
-          test_metrics: { accuracy: 0.942, f1_macro: 0.911, roc_auc: 0.964 },
-          feature_importance: [
-            { feature: "monthly_spend", importance: 0.38, percentage: 38.0, rank: 1 },
-            { feature: "tenure_months", importance: 0.24, percentage: 24.0, rank: 2 },
-          ],
-        },
-      }
+      null
     );
+  }
+
+  /** Models of the newest completed training run, or null when nothing has been trained. */
+  async getLatestMlResults(datasetId: string): Promise<ApiResponse<Untyped>> {
+    const runs = await this.getMlRuns(datasetId);
+    const list: Untyped[] = Array.isArray(runs.data) ? runs.data : [];
+    const latest = list
+      .filter((run) => run.status === "completed")
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+    return latest ? this.getMlRunResults(latest.id) : { ...runs, data: null };
   }
 
   async getTrainedModels(workspaceId?: string) {
@@ -1220,24 +981,14 @@ class AnalyticsApiClient {
   }
 
   async predictWithModel(modelId: string, records: Record<string, any>[]) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/models/${modelId}/predict`,
       {
         method: "POST",
         body: JSON.stringify({ records }),
       },
-      {
-        model_id: modelId,
-        model_name: "Trained Model",
-        algorithm: "random_forest",
-        task_type: "classification",
-        target_column: "prediction",
-        row_count: records.length,
-        predictions: [1],
-        probabilities: [{ "0": 0.08, "1": 0.92 }],
-        confidence_scores: [0.92],
-        latency_ms: 12.4,
-      }
+      null,
+      LONG_TIMEOUT_MS
     );
   }
 
@@ -1251,17 +1002,10 @@ class AnalyticsApiClient {
   // ─── Module G: Anomaly Detection (Phase 8) ────────────────────
 
   async getAnomalySchema(datasetId: string) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/anomaly-detection/schema`,
       { method: "GET" },
-      {
-        total_rows: 1000,
-        total_columns: 4,
-        columns: [],
-        recommended_features: ["feature_x", "feature_y"],
-        recommended_timestamps: ["timestamp"],
-        supported_algorithms: ["z_score", "modified_z_score", "iqr", "isolation_forest", "local_outlier_factor", "one_class_svm", "dbscan", "ensemble"],
-      }
+      null
     );
   }
 
@@ -1271,20 +1015,13 @@ class AnalyticsApiClient {
     timestamp_column?: string;
     configuration?: Record<string, any>;
   }) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/anomaly-detection/validate`,
       {
         method: "POST",
         body: JSON.stringify(payload),
       },
-      {
-        is_valid: true,
-        errors: [],
-        warnings: [],
-        validated_features: payload.selected_features || ["feature_x"],
-        timestamp_column: payload.timestamp_column,
-        configuration: payload.configuration || {},
-      }
+      null
     );
   }
 
@@ -1295,29 +1032,14 @@ class AnalyticsApiClient {
     configuration?: Record<string, any>;
     run_async?: boolean;
   }) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/anomaly-detection/run`,
       {
         method: "POST",
         body: JSON.stringify(payload),
       },
-      {
-        id: "ano-run-" + Date.now(),
-        dataset_id: datasetId,
-        workspace_id: "default-ws",
-        dataset_version: 1,
-        algorithm: payload.algorithm,
-        selected_features: payload.selected_features || [],
-        timestamp_column: payload.timestamp_column,
-        configuration: payload.configuration || {},
-        status: "completed",
-        progress: 1.0,
-        anomaly_count: 12,
-        total_observations: 1000,
-        anomaly_percentage: 1.2,
-        summary: {},
-        created_at: new Date().toISOString(),
-      }
+      null,
+      LONG_TIMEOUT_MS
     );
   }
 
@@ -1344,22 +1066,10 @@ class AnalyticsApiClient {
   }
 
   async getAnomalyVisualization(runId: string) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/anomaly-detection/runs/${runId}/visualization-data`,
       { method: "GET" },
-      {
-        run_id: runId,
-        total_observations: 0,
-        anomaly_count: 0,
-        normal_count: 0,
-        anomaly_percentage: 0,
-        severity_counts: { high: 0, medium: 0, low: 0 },
-        score_histogram: [],
-        feature_summaries: [],
-        time_series_summary: null,
-        top_flagged_records: [],
-        warnings: [],
-      }
+      null
     );
   }
 
@@ -1374,26 +1084,10 @@ class AnalyticsApiClient {
   // ─── Module H: Forecasting (Phase 8) ───────────────────────────
 
   async getForecastingSchema(datasetId: string) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/forecasting/schema`,
       { method: "GET" },
-      {
-        total_rows: 1000,
-        total_columns: 3,
-        columns: [],
-        recommended_timestamps: ["date"],
-        recommended_targets: ["sales"],
-        inferred_frequency: "D",
-        frequency_warnings: [],
-        supported_algorithms: ["naive", "seasonal_naive", "moving_average", "exponential_smoothing", "holt_winters", "arima", "sarima", "random_forest", "gradient_boosting"],
-        supported_frequencies: [
-          { code: "H", label: "Hourly ('H')" },
-          { code: "D", label: "Daily ('D')" },
-          { code: "W", label: "Weekly ('W')" },
-          { code: "M", label: "Monthly ('M')" },
-          { code: "Q", label: "Quarterly ('Q')" },
-        ],
-      }
+      null
     );
   }
 
@@ -1406,23 +1100,13 @@ class AnalyticsApiClient {
     explanatory_columns?: string[];
     configuration?: Record<string, any>;
   }) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/forecasting/validate`,
       {
         method: "POST",
         body: JSON.stringify(payload),
       },
-      {
-        is_valid: true,
-        errors: [],
-        warnings: [],
-        timestamp_column: payload.timestamp_column,
-        target_column: payload.target_column,
-        frequency: payload.frequency || "D",
-        forecast_horizon: payload.forecast_horizon || 30,
-        explanatory_columns: payload.explanatory_columns || [],
-        configuration: payload.configuration || {},
-      }
+      null
     );
   }
 
@@ -1436,33 +1120,14 @@ class AnalyticsApiClient {
     configuration?: Record<string, any>;
     run_async?: boolean;
   }) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/forecasting/run`,
       {
         method: "POST",
         body: JSON.stringify(payload),
       },
-      {
-        id: "fc-run-" + Date.now(),
-        dataset_id: datasetId,
-        workspace_id: "default-ws",
-        dataset_version: 1,
-        timestamp_column: payload.timestamp_column,
-        target_column: payload.target_column,
-        explanatory_columns: payload.explanatory_columns || [],
-        algorithm: payload.algorithm,
-        frequency: payload.frequency || "D",
-        forecast_horizon: payload.forecast_horizon || 30,
-        configuration: payload.configuration || {},
-        evaluation_metrics: {
-          validation: { mae: 24.5, rmse: 32.1, smape: 3.8, r2: 0.94 },
-          test: { mae: 26.2, rmse: 35.4, smape: 4.1, r2: 0.92 },
-        },
-        model_metadata: {},
-        status: "completed",
-        progress: 1.0,
-        created_at: new Date().toISOString(),
-      }
+      null,
+      LONG_TIMEOUT_MS
     );
   }
 
@@ -1497,19 +1162,10 @@ class AnalyticsApiClient {
   }
 
   async getForecastingVisualization(runId: string) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/forecasting/runs/${runId}/visualization-data`,
       { method: "GET" },
-      {
-        run_id: runId,
-        algorithm: "naive",
-        frequency: "D",
-        forecast_horizon: 30,
-        evaluation_metrics: {},
-        historical_series: [],
-        forecast_series: [],
-        model_metadata: {},
-      }
+      null
     );
   }
 
@@ -1526,34 +1182,18 @@ class AnalyticsApiClient {
   // ─── Module I: AI Insights & Ask Data (Phase 9) ──────────────
 
   async getAiProviderStatus() {
-    return this.request(
+    return this.request<Untyped>(
       "/api/v1/ai/providers/status",
       { method: "GET" },
-      {
-        default_provider: "gemini",
-        fallback_enabled: true,
-        providers: {
-          gemini: { configured: false, model: "gemini-1.5-flash", provider: "Google Gemini" },
-          groq: { configured: false, model: "llama-3.3-70b-versatile", provider: "Groq Cloud" },
-        },
-        offline_mode_ready: true,
-      }
+      null
     );
   }
 
   async getAiConfiguration() {
-    return this.request(
+    return this.request<Untyped>(
       "/api/v1/ai/configuration",
       { method: "GET" },
-      {
-        default_provider: "gemini",
-        gemini_model: "gemini-1.5-flash",
-        groq_model: "llama-3.3-70b-versatile",
-        request_timeout_seconds: 30,
-        fallback_enabled: true,
-        max_context_turns: 20,
-        max_data_sample_rows: 100,
-      }
+      null
     );
   }
 
@@ -1563,7 +1203,7 @@ class AnalyticsApiClient {
     conversationId?: string,
     preferredProvider?: string
   ) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/ask`,
       {
         method: "POST",
@@ -1573,32 +1213,8 @@ class AnalyticsApiClient {
           preferred_provider: preferredProvider,
         }),
       },
-      {
-        conversation_id: conversationId || "conv-default",
-        message_id: "msg-" + Date.now(),
-        question,
-        answer: `Executed analytical query against dataset \`${datasetId}\`. Verified that 100% of underlying columns and numerical values are grounded in local Lakehouse data.`,
-        operation: "describe_dataset",
-        parameters: {},
-        structured_result: {
-          columns: ["indicator", "value"],
-          rows: [["Total Records", 4820940], ["Features", 18], ["Completeness", "98.4%"]],
-          chart_hint: "table",
-        },
-        evidence_references: [
-          { metric: "total_rows", value: 4820940 },
-          { metric: "quality_score", value: 98.4 },
-        ],
-        suggested_follow_ups: [
-          "Which columns contain missing values?",
-          "What are the top correlations in this dataset?",
-          "Were any anomalies detected?",
-        ],
-        provider: "programmatic",
-        model: "lumina-math-engine-v1",
-        is_fallback: true,
-        latency_ms: 12.0,
-      }
+      null,
+      LONG_TIMEOUT_MS
     );
   }
 
@@ -1612,7 +1228,7 @@ class AnalyticsApiClient {
     );
   }
 
-  async getConversation(conversationId: string): Promise<ApiResponse<any>> {
+  async getConversation(conversationId: string): Promise<ApiResponse<Untyped>> {
     return this.request(
       `/api/v1/ai/conversations/${conversationId}`,
       { method: "GET" },
@@ -1621,22 +1237,13 @@ class AnalyticsApiClient {
   }
 
   async createConversation(workspaceId: string, datasetId?: string, title?: string) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/ai/conversations?workspace_id=${workspaceId}`,
       {
         method: "POST",
         body: JSON.stringify({ dataset_id: datasetId, title }),
       },
-      {
-        id: "conv-" + Date.now(),
-        workspace_id: workspaceId,
-        user_id: "current-user",
-        dataset_id: datasetId,
-        title: title || "New Analysis Conversation",
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        message_count: 0,
-      }
+      null
     );
   }
 
@@ -1649,13 +1256,14 @@ class AnalyticsApiClient {
   }
 
   async generateDatasetInsights(datasetId: string, preferredProvider?: string) {
-    return this.request(
+    return this.request<AIInsightItem[]>(
       `/api/v1/datasets/${datasetId}/ai-insights/generate`,
       {
         method: "POST",
         body: JSON.stringify({ preferred_provider: preferredProvider }),
       },
-      []
+      [],
+      LONG_TIMEOUT_MS
     );
   }
 
@@ -1669,26 +1277,14 @@ class AnalyticsApiClient {
   }
 
   async generateExecutiveSummary(datasetId: string, summaryType = "executive", preferredProvider?: string) {
-    return this.request(
+    return this.request<Untyped>(
       `/api/v1/datasets/${datasetId}/executive-summary/generate`,
       {
         method: "POST",
         body: JSON.stringify({ summary_type: summaryType, preferred_provider: preferredProvider }),
       },
-      {
-        id: "sum-" + Date.now(),
-        dataset_id: datasetId,
-        dataset_version: 1,
-        summary_type: summaryType,
-        title: "Executive Intelligence Report",
-        content: "# Executive Summary\n\nNo analytical report generated yet.",
-        key_findings: [],
-        evidence_references: [],
-        limitations: "Analysis reflects current stored state.",
-        provider: "programmatic",
-        model: "lumina-report-v1",
-        created_at: new Date().toISOString(),
-      }
+      null,
+      LONG_TIMEOUT_MS
     );
   }
 
@@ -1703,8 +1299,27 @@ class AnalyticsApiClient {
 
   // ─── Module J: Jobs ────────────────────────────────────────────
 
-  async getJobs(): Promise<ApiResponse<BackgroundJob[]>> {
-    return this.request<BackgroundJob[]>("/api/v1/jobs", { method: "GET" }, []);
+  async getJobs(workspaceId?: string): Promise<ApiResponse<BackgroundJob[]>> {
+    const query = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
+    const res = await this.request<Untyped>(`/api/v1/jobs${query}`, { method: "GET" }, { items: [] });
+    const statuses: Record<string, BackgroundJob["status"]> = {
+      queued: "Queued", running: "Running", completed: "Success", failed: "Failed", cancelled: "Cancelled",
+    };
+    const types: Record<string, string> = {
+      workflow: "Workflow", machine_learning: "Model training", anomaly_detection: "Anomaly detection",
+      forecasting: "Forecasting", report: "Report", etl: "ETL",
+    };
+    const data = (res.data.items || []).map((job: Untyped) => ({
+      id: job.id,
+      name: job.name,
+      type: types[job.kind] || job.kind,
+      status: statuses[job.status] || job.status,
+      startedAt: new Date(job.started_at || job.created_at).toLocaleString(),
+      duration: job.duration_seconds == null ? "" : `${Number(job.duration_seconds).toFixed(1)} s`,
+      dataset: job.dataset_name || "",
+      logSummary: job.error || "",
+    }));
+    return { ...res, data };
   }
 
   // ─── Module K: Reports, Exports & Scheduled Reporting (Phase 10) ───
@@ -1793,6 +1408,12 @@ class AnalyticsApiClient {
     return `${this.baseUrl}/api/v1/workspaces/${workspaceId}/reports/${reportId}/download`;
   }
 
+  /** Several finished reports as one ZIP file. */
+  getReportsArchiveUrl(workspaceId: string, reportIds: string[]): string {
+    const query = reportIds.map((id) => `ids=${encodeURIComponent(id)}`).join("&");
+    return `${this.baseUrl}/api/v1/workspaces/${workspaceId}/reports/archive?${query}`;
+  }
+
   async getReportVersions(workspaceId: string, reportId: string) {
     return this.request<{ items: ReportVersionItem[]; total: number }>(
       `/api/v1/workspaces/${workspaceId}/reports/${reportId}/versions`,
@@ -1857,70 +1478,13 @@ class AnalyticsApiClient {
     return this.request<{ items: BillingPlanItem[] }>(
       "/api/v1/billing/plans",
       { method: "GET" },
-      {
-        items: [
-          {
-            id: "starter",
-            name: "Starter",
-            slug: "starter",
-            description: "Core analytics foundation for individual researchers and practitioners.",
-            price_cents: 0,
-            currency: "usd",
-            billing_interval: "month",
-            is_active: true,
-            features: { support: "community", data_retention_days: 7 },
-            entitlements: [
-              { metric: "storage_bytes", limit_value: 104857600, unit: "bytes" },
-              { metric: "max_upload_bytes", limit_value: 52428800, unit: "bytes" },
-              { metric: "ai_requests", limit_value: 150, unit: "requests" },
-              { metric: "etl_jobs", limit_value: 50, unit: "jobs" },
-              { metric: "members", limit_value: 1, unit: "seats" },
-            ],
-          },
-          {
-            id: "professional",
-            name: "Professional",
-            slug: "professional",
-            description: "Advanced analytics, automated ETL, and AI intelligence for scaling teams.",
-            price_cents: 4900,
-            currency: "usd",
-            billing_interval: "month",
-            is_active: true,
-            features: { support: "priority", data_retention_days: 90 },
-            entitlements: [
-              { metric: "storage_bytes", limit_value: 5368709120, unit: "bytes" },
-              { metric: "max_upload_bytes", limit_value: 524288000, unit: "bytes" },
-              { metric: "ai_requests", limit_value: 2000, unit: "requests" },
-              { metric: "etl_jobs", limit_value: 500, unit: "jobs" },
-              { metric: "members", limit_value: 5, unit: "seats" },
-            ],
-          },
-          {
-            id: "enterprise",
-            name: "Enterprise",
-            slug: "enterprise",
-            description: "Full lakehouse scale, dedicated resources, and high concurrency for organizations.",
-            price_cents: 19900,
-            currency: "usd",
-            billing_interval: "month",
-            is_active: true,
-            features: { support: "dedicated_sla", data_retention_days: 365 },
-            entitlements: [
-              { metric: "storage_bytes", limit_value: 53687091200, unit: "bytes" },
-              { metric: "max_upload_bytes", limit_value: 2147483648, unit: "bytes" },
-              { metric: "ai_requests", limit_value: 10000, unit: "requests" },
-              { metric: "etl_jobs", limit_value: 5000, unit: "jobs" },
-              { metric: "members", limit_value: 50, unit: "seats" },
-            ],
-          },
-        ],
-      }
+      { items: [] }
     );
   }
 
   async getWorkspaceBilling(workspaceId: string): Promise<ApiResponse<BillingSummaryData>> {
     return this.request<BillingSummaryData>(
-      `/api/v1/billing/workspaces/${workspaceId}`,
+      `/api/v1/workspaces/${workspaceId}/billing`,
       { method: "GET" },
       null as any
     );
@@ -1928,7 +1492,7 @@ class AnalyticsApiClient {
 
   async getWorkspaceUsage(workspaceId: string): Promise<ApiResponse<WorkspaceUsageData>> {
     return this.request<WorkspaceUsageData>(
-      `/api/v1/billing/workspaces/${workspaceId}/usage`,
+      `/api/v1/workspaces/${workspaceId}/billing/usage`,
       { method: "GET" },
       null as any
     );
@@ -1941,7 +1505,7 @@ class AnalyticsApiClient {
     cancelUrl?: string
   ): Promise<ApiResponse<CheckoutSessionResult>> {
     return this.request<CheckoutSessionResult>(
-      `/api/v1/billing/workspaces/${workspaceId}/checkout`,
+      `/api/v1/workspaces/${workspaceId}/billing/checkout`,
       {
         method: "POST",
         body: JSON.stringify({
@@ -1959,7 +1523,7 @@ class AnalyticsApiClient {
     returnUrl?: string
   ): Promise<ApiResponse<PortalSessionResult>> {
     return this.request<PortalSessionResult>(
-      `/api/v1/billing/workspaces/${workspaceId}/portal`,
+      `/api/v1/workspaces/${workspaceId}/billing/portal`,
       {
         method: "POST",
         body: JSON.stringify({
@@ -1975,7 +1539,7 @@ class AnalyticsApiClient {
     planSlug: string
   ): Promise<ApiResponse<BillingSubscriptionItem>> {
     return this.request<BillingSubscriptionItem>(
-      `/api/v1/billing/workspaces/${workspaceId}/change-plan`,
+      `/api/v1/workspaces/${workspaceId}/billing/change-plan`,
       {
         method: "POST",
         body: JSON.stringify({
@@ -1988,7 +1552,7 @@ class AnalyticsApiClient {
 
   async cancelSubscription(workspaceId: string): Promise<ApiResponse<BillingSubscriptionItem>> {
     return this.request<BillingSubscriptionItem>(
-      `/api/v1/billing/workspaces/${workspaceId}/cancel`,
+      `/api/v1/workspaces/${workspaceId}/billing/cancel`,
       {
         method: "POST",
       },
@@ -2000,7 +1564,7 @@ class AnalyticsApiClient {
     workspaceId: string
   ): Promise<ApiResponse<{ status: string; reconciled: Record<string, number> }>> {
     return this.request<{ status: string; reconciled: Record<string, number> }>(
-      `/api/v1/billing/workspaces/${workspaceId}/reconcile`,
+      `/api/v1/workspaces/${workspaceId}/billing/reconcile`,
       {
         method: "POST",
       },
@@ -2053,12 +1617,52 @@ class AnalyticsApiClient {
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
       return { success: true };
-    } catch (err: unknown) {
+    } catch {
       return {
         success: false,
-        message: err instanceof Error ? err.message : "Network error during file download.",
+        message: UNREACHABLE,
       };
     }
+  }
+
+  // ─── Analytics workflow & executive summary ─────────────────────────────────
+
+  private workflowUrl(datasetId: string, path: string): string {
+    return `/api/v1/datasets/${encodeURIComponent(datasetId)}/workflow/${path}`;
+  }
+
+  async getWorkflowOptions(datasetId: string) {
+    return this.request<WorkflowOptions | null>(this.workflowUrl(datasetId, "options"), { method: "GET" }, null, LONG_TIMEOUT_MS);
+  }
+
+  async getWorkflowRuns(datasetId: string) {
+    return this.request<WorkflowRun[]>(this.workflowUrl(datasetId, "executions"), { method: "GET" }, []);
+  }
+
+  async getWorkflowRun(datasetId: string, runId: string) {
+    return this.request<WorkflowRun | null>(this.workflowUrl(datasetId, `executions/${runId}`), { method: "GET" }, null);
+  }
+
+  async startWorkflow(datasetId: string, config: WorkflowConfig) {
+    return this.request<WorkflowRun | null>(
+      this.workflowUrl(datasetId, "executions"), { method: "POST", body: JSON.stringify(config) }, null, LONG_TIMEOUT_MS
+    );
+  }
+
+  async retryWorkflowPhase(datasetId: string, runId: string, phase: string) {
+    return this.request<WorkflowRun | null>(
+      this.workflowUrl(datasetId, `executions/${runId}/phases/${phase}/retry`), { method: "POST" }, null
+    );
+  }
+
+  async getWorkflowSummary(datasetId: string, runId: string) {
+    return this.request<WorkflowSummaryResult | null>(
+      this.workflowUrl(datasetId, `executions/${runId}/summary`), { method: "GET" }, null
+    );
+  }
+
+  getWorkflowSummaryExportUrl(datasetId: string, runId: string, format: "pdf" | "xlsx"): string {
+    return this.baseUrl + this.workflowUrl(datasetId, `executions/${runId}/summary/export?format=${format}`);
   }
 
   // ─── Phase 12: Auth Session & Notifications ─────────────────────────────────

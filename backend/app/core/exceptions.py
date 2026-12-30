@@ -7,7 +7,6 @@ Preserves `detail` field alongside `code`, `message`, and `request_id` for full
 backward compatibility with existing clients and tests.
 """
 from fastapi import FastAPI, HTTPException, Request, status
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
@@ -64,7 +63,11 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "code": "VALIDATION_ERROR",
                 "message": "Validation error in request payload.",
                 "detail": "Validation error in request payload",
-                "errors": jsonable_encoder(exc.errors()),
+                # Never echo `input`/`ctx`: they contain submitted values such as passwords.
+                "errors": [
+                    {"loc": [str(part) for part in err.get("loc", ())], "msg": err.get("msg"), "type": err.get("type")}
+                    for err in exc.errors()
+                ],
                 "request_id": req_id,
             },
         )

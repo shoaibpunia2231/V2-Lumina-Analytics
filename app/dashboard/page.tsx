@@ -23,7 +23,7 @@ import {
   Layers,
 } from "lucide-react";
 import { analyticsApi, type Dataset, type AIInsightItem } from "@/lib/api/analytics-client";
-import type { BackgroundJob } from "@/lib/constants/dashboard-mock-data";
+import type { BackgroundJob } from "@/lib/api/types";
 import { useWorkspace } from "@/lib/workspace/workspace-context";
 import { ApiStatusBadge } from "@/components/dashboard/api-status-badge";
 import { EmptyState } from "@/components/dashboard/empty-state";
@@ -56,7 +56,7 @@ export default function DashboardOverviewPage() {
     try {
       const [dsRes, jobsRes, repRes] = await Promise.all([
         analyticsApi.getDatasets(activeWorkspaceId || undefined),
-        analyticsApi.getJobs(),
+        analyticsApi.getJobs(activeWorkspaceId || undefined),
         activeWorkspaceId
           ? analyticsApi.getReports(activeWorkspaceId).catch(() => ({ success: false, data: { items: [], total: 0 } }))
           : Promise.resolve({ success: false, data: { items: [], total: 0 } }),
@@ -87,9 +87,10 @@ export default function DashboardOverviewPage() {
 
   const firstName = user?.user?.full_name?.split(" ")[0] || "Analyst";
   const totalRecords = datasets.reduce((acc, d) => acc + (d.rows || 0), 0);
+  const checkedScores = datasets.map((d) => d.qualityScore).filter((score): score is number => score !== null);
   const avgQuality =
-    datasets.length > 0
-      ? (datasets.reduce((acc, d) => acc + (d.qualityScore || 0), 0) / datasets.length).toFixed(1)
+    checkedScores.length > 0
+      ? (checkedScores.reduce((acc, score) => acc + score, 0) / checkedScores.length).toFixed(1)
       : null;
   const activeJobsCount = jobs.filter((j) => j.status === "Running" || j.status === "Queued").length;
 
@@ -227,7 +228,7 @@ export default function DashboardOverviewPage() {
                   {avgQuality ? `${avgQuality}%` : "—"}
                 </p>
                 <p className="mt-1 text-xs text-[#667085]">
-                  {avgQuality ? "Across active datasets" : "Run a quality audit"}
+                  {avgQuality ? `Average of ${checkedScores.length} checked dataset${checkedScores.length === 1 ? "" : "s"}` : "Run a quality check"}
                 </p>
               </div>
 
@@ -398,7 +399,7 @@ export default function DashboardOverviewPage() {
                           <div className="w-28">
                             <div className="flex items-center justify-between text-[11px] mb-1">
                               <span className="text-[#667085]">Quality</span>
-                              <span className="font-semibold text-[#0EA5A4]">{ds.qualityScore}%</span>
+                              <span className="font-semibold text-[#0EA5A4]">{ds.qualityScore === null ? "Not checked" : `${ds.qualityScore}%`}</span>
                             </div>
                             <div className="h-1.5 w-full rounded-full bg-[#E7EAF0] dark:bg-[#1F2937] overflow-hidden">
                               <div
@@ -431,16 +432,16 @@ export default function DashboardOverviewPage() {
                     icon: <BarChart3 className="h-4 w-4 text-[#0EA5A4]" />,
                   },
                   {
-                    title: "Model Lab (AutoML)",
-                    desc: "Train, compare & evaluate predictive models",
-                    href: "/dashboard/machine-learning",
-                    icon: <Brain className="h-4 w-4 text-[#4F46E5]" />,
-                  },
-                  {
                     title: "Anomaly Detection",
                     desc: "Isolation Forest & Z-score outlier scans",
                     href: "/dashboard/anomalies",
                     icon: <AlertTriangle className="h-4 w-4 text-[#D97706]" />,
+                  },
+                  {
+                    title: "Model Lab (AutoML)",
+                    desc: "Train, compare & evaluate predictive models",
+                    href: "/dashboard/machine-learning",
+                    icon: <Brain className="h-4 w-4 text-[#4F46E5]" />,
                   },
                   {
                     title: "Time-Series Forecasting",
@@ -499,7 +500,7 @@ export default function DashboardOverviewPage() {
                             {ins.category || "Finding"}
                           </span>
                           <span className="text-[11px] text-[#667085] capitalize">
-                            {ins.evidence_strength || "verified"} evidence
+                            {ins.evidence_strength ? `${ins.evidence_strength} evidence` : ""}
                           </span>
                         </div>
                         <p className="text-xs font-semibold text-[#111827] dark:text-white">

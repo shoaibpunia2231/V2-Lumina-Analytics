@@ -40,7 +40,8 @@ def _compute_histogram(
     bins: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Computes histogram bins and boxplot summary for a numeric series."""
-    clean = series.dropna().astype(float)
+    # A mostly numeric text column can hold single entries that are not numbers.
+    clean = pd.to_numeric(series, errors="coerce").dropna().astype(float)
     if len(clean) == 0:
         return {
             "bins": [],
@@ -100,7 +101,8 @@ def _compute_histogram(
 
 def _compute_boxplot_stats(series: pd.Series) -> Dict[str, Any]:
     """Computes five-number summary and IQR outliers for boxplot rendering."""
-    clean = series.dropna().astype(float)
+    # A mostly numeric text column can hold single entries that are not numbers.
+    clean = pd.to_numeric(series, errors="coerce").dropna().astype(float)
     if len(clean) == 0:
         return {
             "min": None, "q1": None, "median": None, "q3": None, "max": None,
@@ -166,6 +168,9 @@ def compute_distribution(
         )
 
     if col_type == "numeric":
+        not_numbers = int(series.notna().sum() - pd.to_numeric(series, errors="coerce").notna().sum())
+        if not_numbers:
+            warnings_list.append(f"{not_numbers:,} entries of {column} are not numbers and were left out.")
         # 1. Histogram Chart
         hist_data = _compute_histogram(series, bins=bins)
         charts.append({
@@ -745,6 +750,7 @@ def run_eda(
             try:
                 dist = compute_distribution(dataset, column=num_col, storage=storage)
                 all_charts.extend(dist.get("charts", []))
+                warnings_list.extend(w for w in dist.get("warnings", []) if "are not numbers" in w)
             except Exception as e:
                 warnings_list.append(f"Could not compute distribution for {num_col}: {str(e)}")
 

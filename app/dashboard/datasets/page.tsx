@@ -66,6 +66,7 @@ function DatasetsWorkspaceContent() {
   const [previewError, setPreviewError] = React.useState<string | null>(null);
 
   const [qualityMetrics, setQualityMetrics] = React.useState<QualityMetric[]>([]);
+  const [qualityError, setQualityError] = React.useState<string | null>(null);
   const [qualityLoading, setQualityLoading] = React.useState(false);
 
   const [edaSummary, setEdaSummary] = React.useState<any>(null);
@@ -85,6 +86,7 @@ function DatasetsWorkspaceContent() {
       const res = await analyticsApi.getDatasets(activeWorkspaceId || undefined);
       const list = res.data || [];
       setDatasets(list);
+      if (!res.success) setError(res.message || "The datasets could not be loaded.");
       setApiMeta({ isLive: res.isLive, latencyMs: res.latencyMs });
       if (list.length > 0) {
         if (queryDatasetId && list.some((d) => d.id === queryDatasetId)) {
@@ -126,7 +128,7 @@ function DatasetsWorkspaceContent() {
           if (res.success && res.data) {
             setPreviewData(res.data);
           } else {
-            setPreviewError("Preview unavailable for this dataset.");
+            setPreviewError(res.message || "Preview unavailable for this dataset.");
           }
         })
         .catch((err) => {
@@ -140,7 +142,9 @@ function DatasetsWorkspaceContent() {
       analyticsApi
         .getQualityMetrics(selectedDataset.id)
         .then((res) => {
-          if (active) setQualityMetrics(res.data || []);
+          if (!active) return;
+          setQualityMetrics(res.data || []);
+          setQualityError(res.success ? null : res.message || "The quality scores could not be loaded.");
         })
         .finally(() => {
           if (active) setQualityLoading(false);
@@ -163,9 +167,9 @@ function DatasetsWorkspaceContent() {
     } else if (activeTab === "ml") {
       setMlLoading(true);
       analyticsApi
-        .getMlRuns(selectedDataset.id)
-        .then((res: any) => {
-          if (active) setMlModels(Array.isArray(res.data) ? res.data : res.data?.items || []);
+        .getLatestMlResults(selectedDataset.id)
+        .then((res) => {
+          if (active) setMlModels(res.data?.models || []);
         })
         .finally(() => {
           if (active) setMlLoading(false);
@@ -393,7 +397,7 @@ function DatasetsWorkspaceContent() {
                         </span>
                       </div>
                       <p className="mt-1 text-xs text-[#667085]">
-                        {ds.rows.toLocaleString()} rows · {ds.columns} cols · {ds.qualityScore}% quality
+                        {ds.rows.toLocaleString()} rows · {ds.columns} cols · {ds.qualityScore === null ? "quality not checked" : `${ds.qualityScore}% quality`}
                       </p>
                     </button>
                   );
@@ -419,7 +423,7 @@ function DatasetsWorkspaceContent() {
                     </div>
                     <p className="mt-1 text-sm text-[#667085]">
                       {selectedDataset.rows.toLocaleString()} rows · {selectedDataset.columns} columns ·{" "}
-                      {selectedDataset.qualityScore}% quality · {formatSize(selectedDataset.sizeBytes)}
+                      {selectedDataset.qualityScore === null ? "quality not checked" : `${selectedDataset.qualityScore}% quality`} · {formatSize(selectedDataset.sizeBytes)}
                     </p>
                   </div>
 
@@ -599,6 +603,8 @@ function DatasetsWorkspaceContent() {
                   <div className="space-y-4">
                     {qualityLoading ? (
                       <LoadingState message="Evaluating data quality dimensions..." rows={3} />
+                    ) : qualityError ? (
+                      <p role="alert" className="p-6 text-center text-xs text-[#DC2626]">{qualityError}</p>
                     ) : (
                       <>
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -703,12 +709,8 @@ function DatasetsWorkspaceContent() {
                           <div className="rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] p-3">
                             <span className="text-[11px] text-[#667085]">Categorical Features</span>
                             <p className="text-lg font-semibold text-[#111827]">
-                              {edaSummary.categorical_columns?.length ?? selectedDataset.schema?.filter((c) => c.type.includes("string") || c.type.includes("object")).length ?? 0}
+                              {edaSummary.categorical_columns?.length ?? selectedDataset.schema?.filter((c) => /string|object|str|text|categor/i.test(c.type)).length ?? 0}
                             </p>
-                          </div>
-                          <div className="rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] p-3">
-                            <span className="text-[11px] text-[#667085]">Correlations</span>
-                            <p className="text-lg font-semibold text-[#0EA5A4]">Computed</p>
                           </div>
                         </div>
                         <Link
@@ -746,7 +748,7 @@ function DatasetsWorkspaceContent() {
                             <div>
                               <p className="text-sm font-semibold text-[#111827]">{m.model_name || m.algorithm}</p>
                               <p className="text-xs text-[#667085]">
-                                {m.task_type} · Validation score: {m.validation_score ?? "—"}
+                                {m.task_type} · Validation score: {m.validation_score == null ? "—" : Number(m.validation_score).toFixed(3)}
                               </p>
                             </div>
                             <span className="rounded-full bg-[#16A34A]/10 text-[#16A34A] px-2.5 py-0.5 text-xs font-medium">
@@ -844,20 +846,9 @@ function DatasetsWorkspaceContent() {
                   </label>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-[#344054] dark:text-[#D1D5DB] mb-1">
-                    Medallion Tier Target
-                  </label>
-                  <select
-                    name="tier"
-                    defaultValue="Bronze"
-                    className="w-full rounded-lg border border-[#D0D5DD] bg-white px-3 py-2 text-xs text-[#111827] focus:border-[#4F46E5] focus:outline-none dark:border-[#374151] dark:bg-[#0B0F19] dark:text-white"
-                  >
-                    <option value="Bronze">Bronze (Raw Ingest)</option>
-                    <option value="Silver">Silver (Cleaned &amp; Validated)</option>
-                    <option value="Gold">Gold (Analytical Mart)</option>
-                  </select>
-                </div>
+                <p className="text-xs text-[#667085] dark:text-[#9CA3AF]">
+                  The original file is kept unchanged (Bronze). A typed copy for analysis (Silver) is created from it automatically.
+                </p>
 
                 <div className="flex justify-end gap-2 pt-2">
                   <button

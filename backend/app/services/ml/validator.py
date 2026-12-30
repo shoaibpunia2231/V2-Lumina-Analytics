@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from app.db.models.ml import TaskType
+from app.services.dtypes import is_identifier, is_text
 from app.services.ml.task_detector import detect_task_type
 
 
@@ -134,17 +135,13 @@ def validate_ml_training_request(
             continue
 
         # Check identifier
-        col_lower = str(col).lower()
-        if (
-            any(k in col_lower for k in ("id", "uuid", "guid", "token", "hash", "key", "index"))
-            and nunique > total_rows * 0.8
-        ):
+        if is_identifier(f_series):
             dropped_identifiers.append(col)
             continue
 
         # Check high cardinality text
         if (
-            pd.api.types.is_object_dtype(f_series) or isinstance(f_series.dtype, pd.CategoricalDtype)
+            is_text(f_series) or isinstance(f_series.dtype, pd.CategoricalDtype)
         ) and nunique > 100:
             dropped_high_cardinality.append(f"{col} ({nunique} unique)")
             continue

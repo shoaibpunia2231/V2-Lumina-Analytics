@@ -67,9 +67,9 @@ def evaluate_classifier(
 
     # Per-class metrics
     try:
-        prec_per_class = precision_score(y_true, y_pred, average=None, zero_division=0)
-        rec_per_class = recall_score(y_true, y_pred, average=None, zero_division=0)
-        f1_per_class = f1_score(y_true, y_pred, average=None, zero_division=0)
+        prec_per_class = precision_score(y_true, y_pred, labels=unique_classes, average=None, zero_division=0)
+        rec_per_class = recall_score(y_true, y_pred, labels=unique_classes, average=None, zero_division=0)
+        f1_per_class = f1_score(y_true, y_pred, labels=unique_classes, average=None, zero_division=0)
         per_class_metrics = {
             str(c): {
                 "precision": _safe_float(prec_per_class[i]),

@@ -195,6 +195,7 @@ class QualityAssessmentResult(BaseModel):
     failed: int
     not_applicable: int
     checks: List[QualityCheckResult] = []
+    quality: Optional[Dict[str, Any]] = Field(None, description="Scores, the counts behind them and their formulas")
     assessed_at: Optional[datetime] = None
     duration_seconds: Optional[float] = None
     is_sampled: bool = False

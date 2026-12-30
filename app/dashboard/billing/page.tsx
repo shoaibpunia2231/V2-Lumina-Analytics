@@ -63,7 +63,8 @@ export default function BillingPage() {
         analyticsApi.getWorkspaceBilling(wsId),
         analyticsApi.getBillingPlans(),
       ]);
-      if (billingRes.success && billingRes.data) setBillingData(billingRes.data);
+      setBillingData(billingRes.success ? billingRes.data : null);
+      if (!billingRes.success) setStatusMessage({ type: "error", text: billingRes.message || "The usage of this workspace could not be loaded." });
       if (plansRes.success && plansRes.data?.items) setAvailablePlans(plansRes.data.items);
     } catch (err) {
       console.error("Error loading billing details:", err);
@@ -116,12 +117,14 @@ export default function BillingPage() {
       if (res.success) {
         setStatusMessage({ type: "success", text: `Subscription updated to ${targetSlug.toUpperCase()} tier.` });
         await fetchBilling(workspaceId);
-      } else {
+      } else if (res.status === 402) {
         const checkoutRes = await analyticsApi.createCheckoutSession(workspaceId, targetSlug);
         if (checkoutRes.success && checkoutRes.data?.url) {
           window.location.href = checkoutRes.data.url;
           return;
         }
+        setStatusMessage({ type: "error", text: checkoutRes.message || "The checkout could not be opened." });
+      } else {
         setStatusMessage({ type: "error", text: res.message || "Failed to change subscription plan." });
       }
     } catch (err: any) {
@@ -299,6 +302,7 @@ export default function BillingPage() {
         </div>
       )}
 
+      {billingData && (<>
       {/* Active Subscription */}
       <div className="rounded-xl border border-[#E7EAF0] bg-white p-6 dark:border-[#1F2937] dark:bg-[#111827]">
         <div className="flex flex-col justify-between gap-6 md:flex-row md:items-center">
@@ -430,6 +434,8 @@ export default function BillingPage() {
           );
         })}
       </div>
+
+      </>)}
 
       {/* Available Plans */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

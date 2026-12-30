@@ -12,6 +12,7 @@ from fastapi import (
 )
 from sqlalchemy.orm import Session
 
+from app.core.errors import public_error
 from app.api.deps import (
     RequestMetadata,
     get_current_user,
@@ -410,9 +411,9 @@ def preview_pipeline(
         )
         return preview_res
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=public_error(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Pipeline preview execution failed: {str(e)[:200]}")
+        raise HTTPException(status_code=500, detail=f"Pipeline preview execution failed: {public_error(e)}")
 
 
 # ──────────────────────────────────────────────
@@ -489,7 +490,7 @@ def start_pipeline_run(
         pass
 
     # Launch background worker
-    background_tasks.add_task(launch_etl_run_async, run.id, db)
+    background_tasks.add_task(launch_etl_run_async, run.id, None, db.get_bind())
 
     log_audit_event(
         db=db,
@@ -577,7 +578,7 @@ def cancel_run(
     try:
         updated_run = cancel_etl_run(db, run)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=public_error(e))
 
     log_audit_event(
         db=db,
@@ -617,9 +618,9 @@ def retry_run(
     try:
         new_run = retry_etl_run(db, old_run, current_user.id)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=public_error(e))
 
-    background_tasks.add_task(launch_etl_run_async, new_run.id, db)
+    background_tasks.add_task(launch_etl_run_async, new_run.id, None, db.get_bind())
 
     log_audit_event(
         db=db,

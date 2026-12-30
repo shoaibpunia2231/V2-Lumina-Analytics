@@ -5,13 +5,48 @@ Constructs multi-worksheet analytical workbooks with frozen headers,
 styled typography, alternating row shading, and auto-filters using openpyxl.
 """
 import io
+import math
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import openpyxl
+import pandas as pd
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from app.services.reports.data_collector import ReportDataBundle
+
+
+def cell_value(value: Any) -> Any:
+    """Convert a data value to something Excel can store; missing values become empty cells."""
+    if isinstance(value, (list, dict, tuple, set)):
+        return str(value)
+    if value is None or pd.isna(value):
+        return None
+    if hasattr(value, "item"):
+        value = value.item()
+    if isinstance(value, pd.Timestamp):
+        value = value.to_pydatetime()
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, (bool, int, float)):
+        return value
+    return ILLEGAL_CHARACTERS_RE.sub("", str(value))[:32767]
+
+
+def rounded(value: Any, digits: int = 4) -> Any:
+    return "n/a" if value is None else round(float(value), digits)
+
+
+def disable_formulas(workbook: openpyxl.Workbook) -> None:
+    """Reports contain no formulas, so text starting with "=" is data and must stay text."""
+    for sheet in workbook.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                if cell.data_type == "f":
+                    cell.data_type = "s"
 
 
 class ExcelReportGenerator:
@@ -46,35 +81,36 @@ class ExcelReportGenerator:
         self._build_overview_tab(ws_overview)
 
         # 2. Quality Tab
-        if self.data.quality or self.data.profiling:
+        if self.data.wants("data_quality") and (self.data.quality or self.data.profiling):
             ws_quality = self.wb.create_sheet(title="Data Quality")
             self._build_quality_tab(ws_quality)
 
-        # 3. Machine Learning Tab
-        if self.data.ml_summary:
-            ws_ml = self.wb.create_sheet(title="Machine Learning")
-            self._build_ml_tab(ws_ml)
-
-        # 4. Anomaly Tab
-        if self.data.anomaly_summary:
+        # 3. Anomaly Tab
+        if self.data.wants("anomaly_detection") and self.data.anomaly_summary:
             ws_anom = self.wb.create_sheet(title="Anomaly Detection")
             self._build_anomaly_tab(ws_anom)
 
+        # 4. Machine Learning Tab
+        if self.data.wants("machine_learning") and self.data.ml_summary:
+            ws_ml = self.wb.create_sheet(title="Machine Learning")
+            self._build_ml_tab(ws_ml)
+
         # 5. Forecasting Tab
-        if self.data.forecast_summary:
+        if self.data.wants("forecasting") and self.data.forecast_summary:
             ws_fc = self.wb.create_sheet(title="Forecasting Results")
             self._build_forecast_tab(ws_fc)
 
         # 6. AI Insights Tab
-        if self.data.ai_insights:
+        if self.data.wants("ai_insights") and self.data.ai_insights:
             ws_ins = self.wb.create_sheet(title="AI Insights")
             self._build_insights_tab(ws_ins)
 
         # 7. Data Preview Tab
-        if self.data.data_preview:
+        if self.data.wants("dataset_overview") and self.data.data_preview:
             ws_prev = self.wb.create_sheet(title="Data Preview")
             self._build_preview_tab(ws_prev)
 
+        disable_formulas(self.wb)
         buffer = io.BytesIO()
         self.wb.save(buffer)
         buffer.seek(0)
@@ -148,8 +184,10 @@ class ExcelReportGenerator:
 
         q = self.data.quality or {}
         rows = [
-            ("Completeness Score", q.get("completeness_score", 100.0), "%"),
-            ("Validity Score", q.get("validity_score", 100.0), "%"),
+            ("Completeness Score", q.get("completeness_score", "not measured"), "%"),
+            ("Uniqueness Score", q.get("uniqueness_score", "not measured"), "%"),
+            ("Validity Score", q.get("validity_score", "not measured"), "%"),
+            ("Consistency Score", q.get("consistency_score", "not measured"), "%"),
             ("Duplicate Records", q.get("duplicate_count", 0), "rows"),
             ("Missing Value Cells", q.get("missing_cells_count", 0), "cells"),
         ]
@@ -187,8 +225,8 @@ class ExcelReportGenerator:
             row_idx = 4 + idx
             c1 = ws.cell(row=row_idx, column=1, value=idx)
             c2 = ws.cell(row=row_idx, column=2, value=str(m.get("algorithm", "")).upper())
-            c3 = ws.cell(row=row_idx, column=3, value=round(float(m.get("primary_metric_value", 0)), 4))
-            c4 = ws.cell(row=row_idx, column=4, value=round(float(m.get("training_time_seconds", 0)), 2))
+            c3 = ws.cell(row=row_idx, column=3, value=rounded(m.get("primary_metric_value")))
+            c4 = ws.cell(row=row_idx, column=4, value=rounded(m.get("training_time_seconds"), 2))
             for c in (c1, c2, c3, c4):
                 c.font = self.regular_font
                 c.border = self.border_thin
@@ -218,7 +256,7 @@ class ExcelReportGenerator:
         for idx, r in enumerate(an.get("top_anomalies", []), 1):
             row_idx = 4 + idx
             c1 = ws.cell(row=row_idx, column=1, value=r.get("row_index", 0))
-            c2 = ws.cell(row=row_idx, column=2, value=round(float(r.get("score", 0)), 4))
+            c2 = ws.cell(row=row_idx, column=2, value=rounded(r.get("score")))
             c3 = ws.cell(row=row_idx, column=3, value=str(r.get("severity", "medium")).upper())
             c4 = ws.cell(row=row_idx, column=4, value=str(r.get("details", "")))
             for c in (c1, c2, c3, c4):
@@ -240,7 +278,7 @@ class ExcelReportGenerator:
         ws["A2"] = f"Algorithm: {fc.get('algorithm', 'N/A').upper()} | Target: {fc.get('target_column', 'N/A')} | Horizon: {fc.get('forecast_horizon', 0)}"
         ws["A2"].font = self.sub_font
 
-        headers = ["Timestamp", "Point Type", "Forecast Value", "Lower 95% Bound", "Upper 95% Bound"]
+        headers = ["Timestamp", "Point Type", "Observed Value", "Forecast Value", "Lower 95% Bound", "Upper 95% Bound"]
         for col_idx, h in enumerate(headers, 1):
             cell = ws.cell(row=4, column=col_idx, value=h)
             cell.font = self.header_font
@@ -250,14 +288,16 @@ class ExcelReportGenerator:
             row_idx = 4 + idx
             c1 = ws.cell(row=row_idx, column=1, value=str(p.get("timestamp", "N/A")))
             c2 = ws.cell(row=row_idx, column=2, value=str(p.get("point_type", "forecast")).upper())
-            c3 = ws.cell(row=row_idx, column=3, value=round(float(p.get("forecast_value", 0)), 2))
-            c4 = ws.cell(row=row_idx, column=4, value=round(float(p.get("lower_bound", 0)), 2) if p.get("lower_bound") is not None else "")
-            c5 = ws.cell(row=row_idx, column=5, value=round(float(p.get("upper_bound", 0)), 2) if p.get("upper_bound") is not None else "")
-            for c in (c1, c2, c3, c4, c5):
+            values = [p.get("actual_value"), p.get("forecast_value"), p.get("lower_bound"), p.get("upper_bound")]
+            cells = [c1, c2] + [
+                ws.cell(row=row_idx, column=col, value="" if v is None else round(float(v), 4))
+                for col, v in enumerate(values, 3)
+            ]
+            for c in cells:
                 c.font = self.regular_font
                 c.border = self.border_thin
             if row_idx % 2 == 0:
-                for c in (c1, c2, c3, c4, c5):
+                for c in cells:
                     c.fill = self.zebra_fill
 
         ws.freeze_panes = "A5"
@@ -302,13 +342,13 @@ class ExcelReportGenerator:
 
         headers = list(records[0].keys())
         for col_idx, h in enumerate(headers, 1):
-            cell = ws.cell(row=3, column=col_idx, value=h)
+            cell = ws.cell(row=3, column=col_idx, value=cell_value(h))
             cell.font = self.header_font
             cell.fill = self.header_fill
 
         for row_idx, r in enumerate(records, 4):
             for col_idx, h in enumerate(headers, 1):
-                val = r.get(h)
+                val = cell_value(r.get(h))
                 cell = ws.cell(row=row_idx, column=col_idx, value=val)
                 cell.font = self.regular_font
                 cell.border = self.border_thin

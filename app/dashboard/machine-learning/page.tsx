@@ -37,6 +37,11 @@ function MachineLearningContent() {
   const [predictionOutput, setPredictionOutput] = React.useState<any>(null);
   const [isPredicting, setIsPredicting] = React.useState(false);
 
+  const showResults = (results: { models?: Record<string, unknown>[]; recommended_model?: { feature_importance?: Record<string, unknown>[] } | null } | null) => {
+    setComparisonModels(results?.models || []);
+    setFeatureImportance(results?.recommended_model?.feature_importance || []);
+  };
+
   React.useEffect(() => {
     let active = true;
     setLoading(true);
@@ -59,10 +64,14 @@ function MachineLearningContent() {
   React.useEffect(() => {
     if (!selectedDatasetId) return;
     let active = true;
+    setComparisonModels([]);
+    setFeatureImportance([]);
+    setPredictionOutput(null);
+    setTrainError(null);
     async function loadMlContext() {
       const [schemaRes, modelsRes] = await Promise.all([
         analyticsApi.getMlSchema(selectedDatasetId, targetCol || undefined),
-        analyticsApi.getMlRuns(selectedDatasetId),
+        analyticsApi.getLatestMlResults(selectedDatasetId),
       ]);
       if (!active) return;
       if (schemaRes.data) {
@@ -74,9 +83,8 @@ function MachineLearningContent() {
           setSelectedTask(first.suggested_task === "regression" ? "regression" : "classification");
         }
       }
-      if (modelsRes.success && Array.isArray(modelsRes.data)) {
-        setComparisonModels(modelsRes.data);
-      }
+      if (!schemaRes.success) setTrainError(schemaRes.message || "The columns of this dataset could not be loaded.");
+      showResults(modelsRes.data);
     }
     void loadMlContext();
     return () => {
@@ -101,11 +109,10 @@ function MachineLearningContent() {
       setApiMeta({ isLive: res.isLive, latencyMs: res.latencyMs });
       if (res.success && res.data?.id) {
         const resultsRes = await analyticsApi.getMlRunResults(res.data.id);
-        if (resultsRes.data?.models) {
-          setComparisonModels(resultsRes.data.models);
-        }
-        if (resultsRes.data?.recommended_model?.feature_importance) {
-          setFeatureImportance(resultsRes.data.recommended_model.feature_importance);
+        if (res.data.status === "failed" || !resultsRes.success) {
+          setTrainError(res.data.error_summary || resultsRes.message || "Model training failed.");
+        } else {
+          showResults(resultsRes.data);
         }
       } else {
         setTrainError(res.message || "Model training could not be completed. Verify target column and backend service.");
@@ -126,6 +133,8 @@ function MachineLearningContent() {
       const res = await analyticsApi.predictWithModel(model.id, [parsed]);
       if (res.success && res.data) {
         setPredictionOutput(res.data);
+      } else {
+        setTrainError(res.message || "The prediction could not be computed.");
       }
     } catch (err: unknown) {
       setTrainError(err instanceof Error ? err.message : "Invalid JSON input for prediction.");
@@ -296,12 +305,10 @@ function MachineLearningContent() {
               ) : (
                 <div className="space-y-2.5">
                   {comparisonModels.map((m) => {
-                    const score =
-                      m.test_metrics?.accuracy ??
-                      m.test_metrics?.r2 ??
-                      m.validation_score ??
-                      0;
-                    const pct = (Number(score) * 100).toFixed(1);
+                    const isRegression = m.task_type === "regression";
+                    const score = isRegression ? m.test_metrics?.r2 : m.test_metrics?.accuracy;
+                    const shown =
+                      score == null ? "—" : isRegression ? Number(score).toFixed(3) : `${(Number(score) * 100).toFixed(1)}%`;
                     return (
                       <div
                         key={m.id}
@@ -323,11 +330,14 @@ function MachineLearningContent() {
                             )}
                           </div>
                           <p className="text-xs text-[#667085] mt-0.5">
-                            {m.task_type} · {m.training_duration_seconds ? `${m.training_duration_seconds}s` : "Trained"}
+                            {m.task_type} · {m.training_duration_seconds ? `${Number(m.training_duration_seconds).toFixed(1)} s` : "Trained"}
                           </p>
                         </div>
                         <span className="font-mono text-base font-semibold text-[#0EA5A4]">
-                          {pct}%
+                          {shown}
+                          <span className="ml-1.5 font-sans text-[11px] font-normal text-[#667085]">
+                            {isRegression ? "R² (test)" : "accuracy (test)"}
+                          </span>
                         </span>
                       </div>
                     );

@@ -5,6 +5,7 @@ High-level orchestrator for customer registration, checkout sessions,
 customer portals, subscription mutations, and idempotent webhook processing.
 """
 import hashlib
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 import uuid
@@ -29,8 +30,27 @@ from app.services.billing.entitlement_service import EntitlementService
 from app.services.billing.provider_factory import get_billing_provider
 from app.services.billing.usage_service import UsageMeteringService
 
+logger = logging.getLogger("lumina")
+
+
+# Ids that this application gives to free subscriptions; the payment provider does not know them.
+_LOCAL_SUBSCRIPTION_PREFIXES = ("sub_reg_", "sub_init_")
+
 
 class BillingService:
+    @staticmethod
+    def _has_provider_subscription(sub: WorkspaceSubscription) -> bool:
+        ref = sub.provider_subscription_id
+        return bool(ref) and not ref.startswith(_LOCAL_SUBSCRIPTION_PREFIXES)
+
+    @staticmethod
+    def _provider_unavailable(exc: BillingProviderError) -> HTTPException:
+        logger.error("Billing provider request failed: %s", exc)
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The payment provider did not accept the request. Nothing was changed. Please try again later.",
+        )
+
     @classmethod
     def get_or_create_customer(
         cls,
@@ -135,19 +155,33 @@ class BillingService:
                 detail=f"Subscription plan '{plan_slug}' not found.",
             )
 
-        customer = cls.get_or_create_customer(db, workspace, user)
         provider = get_billing_provider()
+        _, sub = EntitlementService.get_workspace_plan(db, workspace.id)
+        if (
+            provider.provider_name != "mock"
+            and cls._has_provider_subscription(sub)
+            and sub.status != SubscriptionStatus.CANCELED.value
+        ):
+            # A second checkout would create a second subscription and charge twice.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This workspace already has a paid subscription. Change it in the billing portal.",
+            )
 
         s_url = success_url or settings.BILLING_SUCCESS_URL
         c_url = cancel_url or settings.BILLING_CANCEL_URL
 
-        session_data = provider.create_checkout_session(
-            customer_id=customer.provider_customer_id,
-            plan_slug=plan.slug,
-            success_url=s_url,
-            cancel_url=c_url,
-            metadata={"workspace_id": str(workspace.id), "user_id": str(user.id)},
-        )
+        try:
+            customer = cls.get_or_create_customer(db, workspace, user)
+            session_data = provider.create_checkout_session(
+                customer_id=customer.provider_customer_id,
+                plan_slug=plan.slug,
+                success_url=s_url,
+                cancel_url=c_url,
+                metadata={"workspace_id": str(workspace.id), "user_id": str(user.id)},
+            )
+        except BillingProviderError as e:
+            raise cls._provider_unavailable(e)
 
         log_audit_event(
             db=db,
@@ -170,14 +204,17 @@ class BillingService:
         return_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Creates customer portal session with the configured billing provider."""
-        customer = cls.get_or_create_customer(db, workspace, user)
         provider = get_billing_provider()
         r_url = return_url or settings.BILLING_SUCCESS_URL
 
-        portal_data = provider.create_portal_session(
-            customer_id=customer.provider_customer_id,
-            return_url=r_url,
-        )
+        try:
+            customer = cls.get_or_create_customer(db, workspace, user)
+            portal_data = provider.create_portal_session(
+                customer_id=customer.provider_customer_id,
+                return_url=r_url,
+            )
+        except BillingProviderError as e:
+            raise cls._provider_unavailable(e)
 
         log_audit_event(
             db=db,
@@ -215,12 +252,25 @@ class BillingService:
             return sub
 
         provider = get_billing_provider()
-        if sub.provider_subscription_id:
-            try:
-                provider.change_subscription(sub.provider_subscription_id, new_plan.slug)
-            except BillingProviderError as e:
-                # Log but continue local update for mock/dev resiliency
-                pass
+        is_upgrade = new_plan.price_cents > old_plan.price_cents
+        if provider.provider_name == "mock":
+            # The mock provider takes no payment, so it may only grant paid plans outside production.
+            if is_upgrade and settings.is_production:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Paid plans are not available yet.",
+                )
+        elif cls._has_provider_subscription(sub):
+            # The price is set at the provider; changing only our record would bill the wrong plan.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This workspace already has a paid subscription. Change it in the billing portal.",
+            )
+        elif is_upgrade:
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail="This plan needs a completed checkout.",
+            )
 
         # Update local subscription
         sub.plan_id = new_plan.id
@@ -276,11 +326,12 @@ class BillingService:
         _, sub = EntitlementService.get_workspace_plan(db, workspace.id)
 
         provider = get_billing_provider()
-        if sub.provider_subscription_id:
+        if cls._has_provider_subscription(sub):
             try:
                 provider.cancel_subscription(sub.provider_subscription_id, at_period_end=True)
-            except BillingProviderError:
-                pass
+            except BillingProviderError as e:
+                # Never report a cancellation that the provider did not accept.
+                raise cls._provider_unavailable(e)
 
         sub.cancel_at_period_end = True
         db.commit()
@@ -311,6 +362,8 @@ class BillingService:
         processes subscription events, and records the immutable event log.
         """
         provider = get_billing_provider()
+        if provider_name != provider.provider_name:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown billing provider.")
         payload_hash = hashlib.sha256(payload_bytes).hexdigest()
 
         try:

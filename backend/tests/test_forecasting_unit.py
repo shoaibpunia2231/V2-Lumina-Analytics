@@ -244,3 +244,11 @@ def test_prediction_intervals_expansion():
     width_1 = upper[0] - lower[0]
     width_4 = upper[3] - lower[3]
     assert width_4 > width_1
+
+
+def test_repeated_dates_do_not_change_the_frequency_and_year_is_not_suggested_first():
+    days = pd.date_range("2021-01-01", periods=40)
+    df = pd.DataFrame({"year": range(2000, 2200), "sales": range(200), "day_of_sale": days.repeat(5)})
+    result = inspect_dataset_forecasting_schema(df)
+    assert result["inferred_frequency"] == "D" and result["frequency_warnings"] == []
+    assert result["recommended_targets"] == ["sales", "year"]

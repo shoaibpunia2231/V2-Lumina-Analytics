@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
 from app.core.config import settings
+from app.core.errors import public_error
+from app.core.logging import logger
 from app.db.models.report import (
     Report,
     ReportFormat,
@@ -37,36 +39,41 @@ from app.services.reports.pdf_generator import PDFReportGenerator
 from app.services.storage import get_storage_service
 
 
-def _get_default_sections(report_type: str) -> List[ReportSectionConfig]:
-    """Generates standard default sections based on the selected report type."""
+def _percent(value: Optional[float]) -> str:
+    return "not measured" if value is None else f"{float(value):.1f}%"
+
+
+def _get_default_sections(report_types: List[str]) -> List[ReportSectionConfig]:
+    """The standard sections of the selected report types, in reading order and without repeats."""
+    chosen = set(report_types)
+
+    def wanted(*types: str) -> bool:
+        return bool(chosen & {*types, ReportType.CUSTOM})
+
     sections = [
-        ReportSectionConfig(section_id=ReportSectionId.COVER, title="Cover Page", order=1, visible=True),
-        ReportSectionConfig(section_id=ReportSectionId.EXECUTIVE_SUMMARY, title="Executive Summary", order=2, visible=True),
-        ReportSectionConfig(section_id=ReportSectionId.DATASET_OVERVIEW, title="Dataset Overview", order=3, visible=True),
+        (ReportSectionId.COVER, "Cover Page", True),
+        (ReportSectionId.EXECUTIVE_SUMMARY, "Executive Summary", True),
+        (ReportSectionId.DATASET_OVERVIEW, "Dataset Overview", True),
+        (ReportSectionId.DATA_QUALITY, "Data Quality & Profiling", wanted(ReportType.DATASET_ANALYSIS)),
+        (ReportSectionId.EDA, "Exploratory Data Analysis", wanted(ReportType.DATASET_ANALYSIS)),
+        (ReportSectionId.STATISTICAL_ANALYSIS, "Statistical Tests & Correlations", wanted(ReportType.STATISTICAL_ANALYSIS)),
+        (ReportSectionId.ANOMALY_DETECTION, "Anomaly Detection Outliers", wanted(ReportType.ANOMALY_DETECTION)),
+        (ReportSectionId.MACHINE_LEARNING, "AutoML Model Leaderboard", wanted(ReportType.MACHINE_LEARNING)),
+        (ReportSectionId.FORECASTING, "Time-Series Forecasting", wanted(ReportType.FORECASTING)),
+        (ReportSectionId.AI_INSIGHTS, "AI Insights & Findings", wanted(ReportType.EXECUTIVE)),
+        (ReportSectionId.RECOMMENDATIONS, "Strategic Recommendations", wanted(ReportType.EXECUTIVE)),
+        (ReportSectionId.METHODOLOGY, "Data Lineage & Governance", True),
+    ]
+    return [
+        ReportSectionConfig(section_id=section_id, title=title, order=order, visible=True)
+        for order, (section_id, title) in enumerate([(i, t) for i, t, included in sections if included], 1)
     ]
 
-    if report_type in (ReportType.DATASET_ANALYSIS, ReportType.CUSTOM):
-        sections.append(ReportSectionConfig(section_id=ReportSectionId.DATA_QUALITY, title="Data Quality & Profiling", order=4, visible=True))
-        sections.append(ReportSectionConfig(section_id=ReportSectionId.EDA, title="Exploratory Data Analysis", order=5, visible=True))
 
-    if report_type in (ReportType.STATISTICAL_ANALYSIS, ReportType.CUSTOM):
-        sections.append(ReportSectionConfig(section_id=ReportSectionId.STATISTICAL_ANALYSIS, title="Statistical Tests & Correlations", order=6, visible=True))
-
-    if report_type in (ReportType.MACHINE_LEARNING, ReportType.CUSTOM):
-        sections.append(ReportSectionConfig(section_id=ReportSectionId.MACHINE_LEARNING, title="AutoML Model Leaderboard", order=7, visible=True))
-
-    if report_type in (ReportType.ANOMALY_DETECTION, ReportType.CUSTOM):
-        sections.append(ReportSectionConfig(section_id=ReportSectionId.ANOMALY_DETECTION, title="Anomaly Detection Outliers", order=8, visible=True))
-
-    if report_type in (ReportType.FORECASTING, ReportType.CUSTOM):
-        sections.append(ReportSectionConfig(section_id=ReportSectionId.FORECASTING, title="Time-Series Forecasting", order=9, visible=True))
-
-    if report_type in (ReportType.EXECUTIVE, ReportType.CUSTOM):
-        sections.append(ReportSectionConfig(section_id=ReportSectionId.AI_INSIGHTS, title="AI Insights & Findings", order=10, visible=True))
-        sections.append(ReportSectionConfig(section_id=ReportSectionId.RECOMMENDATIONS, title="Strategic Recommendations", order=11, visible=True))
-
-    sections.append(ReportSectionConfig(section_id=ReportSectionId.METHODOLOGY, title="Data Lineage & Governance", order=12, visible=True))
-    return sections
+def _type_label(report: Report) -> str:
+    """The report types as shown on the cover, for example "Forecasting, Machine Learning"."""
+    types = (report.configuration or {}).get("report_types") or [report.report_type]
+    return ", ".join(t.replace("_", " ").title() for t in types)
 
 
 def create_report(
@@ -84,7 +91,7 @@ def create_report(
 
     config_dict = payload.configuration.model_dump() if payload.configuration else {}
     if not config_dict.get("sections"):
-        default_sections = _get_default_sections(payload.report_type)
+        default_sections = _get_default_sections(config_dict.get("report_types") or [payload.report_type])
         config_dict["sections"] = [s.model_dump() for s in default_sections]
     if "include_ai_summary" not in config_dict:
         config_dict["include_ai_summary"] = True
@@ -205,15 +212,16 @@ def queue_report_generation(
     return report
 
 
-def execute_report_generation_async(report_id: uuid.UUID, db: Optional[Session] = None) -> None:
+def execute_report_generation_async(report_id: uuid.UUID, db: Optional[Session] = None, bind: Any = None) -> None:
     """
     Background worker task that compiles real analytics and generates the final artifact.
     """
     close_db = False
     if db is None:
-        db = SessionLocal()
+        db = Session(bind=bind, expire_on_commit=False, join_transaction_mode="create_savepoint") if bind is not None else SessionLocal()
         close_db = True
 
+    report = None
     try:
         report = db.query(Report).filter(Report.id == report_id).first()
         if not report:
@@ -254,16 +262,18 @@ def execute_report_generation_async(report_id: uuid.UUID, db: Optional[Session] 
         artifact_bytes: bytes = b""
 
         if fmt == ReportFormat.XLSX:
-            generator = ExcelReportGenerator(title=report.title, report_type=report.report_type, data=data_bundle)
+            generator = ExcelReportGenerator(title=report.title, report_type=_type_label(report), data=data_bundle)
             artifact_bytes = generator.generate()
             ext = "xlsx"
         elif fmt == ReportFormat.CSV:
             # Fallback for CSV summary
-            from app.services.reports.csv_generator import export_anomaly_run_csv, export_dataset_csv, export_forecast_run_csv
-            if data_bundle.anomaly_summary and data_bundle.anomaly_summary.get("run_id"):
+            from app.services.reports.csv_generator import export_anomaly_run_csv, export_dataset_csv, export_forecast_run_csv, export_ml_run_csv
+            if data_bundle.wants("anomaly_detection") and data_bundle.anomaly_summary and data_bundle.anomaly_summary.get("run_id"):
                 artifact_bytes = export_anomaly_run_csv(db, uuid.UUID(data_bundle.anomaly_summary["run_id"]))
-            elif data_bundle.forecast_summary and data_bundle.forecast_summary.get("run_id"):
+            elif data_bundle.wants("forecasting") and data_bundle.forecast_summary and data_bundle.forecast_summary.get("run_id"):
                 artifact_bytes = export_forecast_run_csv(db, uuid.UUID(data_bundle.forecast_summary["run_id"]))
+            elif cfg.get("report_types") == [ReportType.MACHINE_LEARNING] and data_bundle.ml_summary:
+                artifact_bytes = export_ml_run_csv(db, uuid.UUID(data_bundle.ml_summary["run_id"]))
             elif report.dataset_id:
                 artifact_bytes = export_dataset_csv(db, report.workspace_id, report.dataset_id, report.dataset_version or 1)
             else:
@@ -271,7 +281,7 @@ def execute_report_generation_async(report_id: uuid.UUID, db: Optional[Session] 
             ext = "csv"
         else:
             # Default to PDF
-            generator = PDFReportGenerator(title=report.title, report_type=report.report_type, data=data_bundle)
+            generator = PDFReportGenerator(title=report.title, report_type=_type_label(report), data=data_bundle)
             artifact_bytes = generator.generate()
             ext = "pdf"
 
@@ -340,10 +350,12 @@ def execute_report_generation_async(report_id: uuid.UUID, db: Optional[Session] 
             pass
 
     except Exception as exc:
-        if "report" in locals() and report:
+        logger.error("Report %s failed: %s", report_id, exc, exc_info=True)
+        db.rollback()
+        if report:
             report.status = ReportStatus.FAILED
             report.progress_stage = "failed"
-            report.error_message = str(exc)
+            report.error_message = public_error(exc)
             report.completed_at = datetime.now(timezone.utc)
             db.commit()
             try:
@@ -405,7 +417,7 @@ def get_report_preview(db: Session, report: Report) -> ReportPreviewResponse:
                     "dataset": ds_name,
                     "rows": ds_info.get("row_count") or 0,
                     "columns": ds_info.get("column_count") or 0,
-                    "completeness": f"{(data.quality or {}).get('completeness_score', 100.0):.1f}%",
+                    "completeness": _percent((data.quality or {}).get("completeness_score")),
                 },
                 chart_available=False,
             ))
@@ -432,10 +444,10 @@ def get_report_preview(db: Session, report: Report) -> ReportPreviewResponse:
             preview_sections.append(ReportPreviewSection(
                 section_id=sid,
                 title=title,
-                summary=f"Completeness: {float(q.get('completeness_score', 100.0)):.1f}% · Duplicates: {int(q.get('duplicate_count', 0)):,} · Missing Cells: {int(q.get('missing_cells_count', 0)):,}",
+                summary=f"Completeness: {_percent(q.get('completeness_score'))} · Duplicates: {int(q.get('duplicate_count', 0)):,} · Missing Cells: {int(q.get('missing_cells_count', 0)):,}",
                 metrics_preview={
-                    "completeness_score": q.get("completeness_score", 100.0),
-                    "validity_score": q.get("validity_score", 100.0),
+                    "completeness_score": q.get("completeness_score"),
+                    "validity_score": q.get("validity_score"),
                     "duplicate_count": q.get("duplicate_count", 0),
                     "missing_cells_count": q.get("missing_cells_count", 0),
                     "column_completeness": data.column_completeness[:12],
@@ -505,7 +517,7 @@ def get_report_preview(db: Session, report: Report) -> ReportPreviewResponse:
             preview_sections.append(ReportPreviewSection(
                 section_id=sid,
                 title=title,
-                summary=" ".join(recs[:2]) if recs else "Verify schema completeness and proceed to modeling.",
+                summary=" ".join(recs[:2]) if recs else "No recommendations are available for this dataset.",
                 metrics_preview={"recommendations": recs},
                 chart_available=False,
             ))

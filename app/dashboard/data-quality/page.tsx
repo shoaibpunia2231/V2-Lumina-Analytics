@@ -65,11 +65,11 @@ function DataQualityContent() {
     setLoading(true);
     setError(null);
     try {
-      const [metricsRes, checksRes] = await Promise.all([
-        analyticsApi.getQualityMetrics(dsId),
-        analyticsApi.getQualityChecksList(dsId).catch(() => ({ success: false, data: [] })),
-      ]);
+      // The first call runs the checks when there are none yet, so the list must be read after it.
+      const metricsRes = await analyticsApi.getQualityMetrics(dsId);
+      const checksRes = await analyticsApi.getQualityChecksList(dsId);
       setMetrics(metricsRes.data || []);
+      if (!metricsRes.success) setError(metricsRes.message || "The quality scores could not be loaded.");
       setChecks(Array.isArray(checksRes.data) ? checksRes.data : []);
       setApiMeta({ isLive: metricsRes.isLive, latencyMs: metricsRes.latencyMs });
     } catch (err: unknown) {
@@ -92,6 +92,10 @@ function DataQualityContent() {
     setError(null);
     try {
       const res = await analyticsApi.runQualityAudit(selectedDatasetId);
+      if (!res.success) {
+        setError(res.message || "The quality check could not be completed.");
+        return;
+      }
       setMetrics(res.data || []);
       setApiMeta({ isLive: res.isLive, latencyMs: res.latencyMs });
       const checksRes = await analyticsApi.getQualityChecksList(selectedDatasetId).catch(() => ({ success: false, data: [] }));
@@ -103,12 +107,16 @@ function DataQualityContent() {
     }
   };
 
+  // The plain average of the four scores, as on the server.
+  const overallScore =
+    metrics.length > 0 ? Math.round((metrics.reduce((acc, m) => acc + m.score, 0) / metrics.length) * 10) / 10 : null;
+
   const handleExportReport = () => {
     if (!currentDataset) return;
     const reportPayload = {
       dataset: currentDataset.name,
       dataset_id: currentDataset.id,
-      quality_score: currentDataset.qualityScore,
+      quality_score: overallScore,
       exported_at: new Date().toISOString(),
       dimensions: metrics,
       checks,
@@ -133,7 +141,7 @@ function DataQualityContent() {
         <EmptyState
           icon={<ShieldCheck className="h-5 w-5" />}
           title="No datasets yet"
-          description="Upload a dataset to run Great Expectations assertions, duplicate detection, and null density checks."
+          description="Upload a dataset to check completeness, duplicates, validity and consistency."
           actionLabel="Upload Dataset"
           actionHref="/dashboard/datasets"
         />
@@ -142,12 +150,9 @@ function DataQualityContent() {
   }
 
   const issueChecks = checks.filter((c) => c.status === "fail" || c.status === "warning");
-  const totalNulls = currentDataset?.schema?.reduce((acc, c) => acc + (c.nullCount || 0), 0) || 0;
-  const overallScore =
-    metrics.length > 0
-      ? Math.round(metrics.reduce((acc, m) => acc + m.score, 0) / metrics.length)
-      : currentDataset?.qualityScore || 100;
-
+  const totalNulls = currentDataset?.schema?.length
+    ? currentDataset.schema.reduce((acc, c) => acc + (c.nullCount || 0), 0)
+    : null;
   return (
     <div className="space-y-6">
       <PageHeader
@@ -218,7 +223,7 @@ function DataQualityContent() {
             <div>
               <span className="block text-[11px] text-[#667085]">Missing Values</span>
               <span className="text-sm font-semibold text-[#111827] dark:text-white">
-                {totalNulls.toLocaleString()}
+                {totalNulls === null ? "—" : totalNulls.toLocaleString()}
               </span>
             </div>
             <div>
@@ -227,20 +232,21 @@ function DataQualityContent() {
             </div>
             <div className="text-right">
               <span className="block text-[11px] text-[#667085]">Overall Quality</span>
-              <span className="text-xl font-semibold text-[#0EA5A4]">{overallScore}%</span>
+              <span className="text-xl font-semibold text-[#0EA5A4]">{overallScore === null ? "—" : `${overallScore}%`}</span>
             </div>
           </div>
         </div>
       )}
 
-      {error ? (
+      {error && metrics.length === 0 ? (
         <ErrorState message={error} onRetry={() => selectedDatasetId && loadQualityData(selectedDatasetId)} />
       ) : loading ? (
         <LoadingState message="Evaluating data quality dimensions..." rows={4} />
       ) : (
         <>
+          {error && <ErrorState message={error} onRetry={handleRunAudit} />}
           {/* Dimension Progress Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             {metrics.map((metric) => (
               <div
                 key={metric.dimension}
@@ -263,7 +269,7 @@ function DataQualityContent() {
                     <span className="text-2xl font-semibold text-[#111827] dark:text-white">
                       {metric.score}%
                     </span>
-                    <span className="text-[11px] text-[#667085]">Target {metric.target}%</span>
+                    
                   </div>
                   <div className="mt-2.5 h-1.5 w-full rounded-full bg-[#F1F4F9] dark:bg-[#1F2937] overflow-hidden">
                     <div
@@ -300,7 +306,7 @@ function DataQualityContent() {
                   : "border-transparent text-[#667085] hover:text-[#111827]"
               }`}
             >
-              All Quality Checks ({checks.length || currentDataset?.schema?.length || 1})
+              All Quality Checks ({checks.length})
             </button>
             <button
               type="button"
@@ -355,29 +361,15 @@ function DataQualityContent() {
                                 ? "bg-[#16A34A]/10 text-[#16A34A]"
                                 : c.status === "warning"
                                 ? "bg-[#D97706]/10 text-[#D97706]"
+                                : c.status === "not_applicable"
+                                ? "bg-[#F1F4F9] text-[#667085] dark:bg-[#1A2234] dark:text-[#9CA3AF]"
                                 : "bg-[#DC2626]/10 text-[#DC2626]"
                             }`}
                           >
-                            {c.status}
+                            {String(c.status).replace("_", " ")}
                           </span>
                         </td>
                         <td className="px-4 py-3 capitalize text-[#667085]">{c.severity}</td>
-                      </tr>
-                    ))
-                  ) : currentDataset?.schema && currentDataset.schema.length > 0 ? (
-                    currentDataset.schema.map((col, idx) => (
-                      <tr key={col.name} className="hover:bg-[#F7F8FC] dark:hover:bg-[#1A2234]">
-                        <td className="px-4 py-3 font-medium text-[#111827] dark:text-white">
-                          {idx === 0 ? "expect_column_values_to_be_unique" : "expect_column_values_to_not_be_null"}
-                        </td>
-                        <td className="px-4 py-3 text-[#667085]">{idx === 0 ? "Uniqueness" : "Completeness"}</td>
-                        <td className="px-4 py-3 font-mono text-[#0EA5A4]">{col.name}</td>
-                        <td className="px-4 py-3">
-                          <span className="inline-flex rounded-full bg-[#16A34A]/10 text-[#16A34A] px-2 py-0.5 text-[11px] font-medium">
-                            Pass
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-[#667085]">{idx === 0 ? "High" : "Medium"}</td>
                       </tr>
                     ))
                   ) : (
@@ -394,7 +386,9 @@ function DataQualityContent() {
 
           {activeTab === "issues" && (
             <div className="rounded-xl border border-[#E7EAF0] bg-white p-5 dark:border-[#1F2937] dark:bg-[#111827]">
-              {issueChecks.length === 0 ? (
+              {checks.length === 0 ? (
+                <p className="py-8 text-center text-xs text-[#667085]">No quality check has run on this dataset yet.</p>
+              ) : issueChecks.length === 0 ? (
                 <div className="py-8 text-center space-y-2">
                   <CheckCircle2 className="mx-auto h-8 w-8 text-[#16A34A]" />
                   <p className="text-sm font-semibold text-[#111827] dark:text-white">
@@ -460,7 +454,7 @@ function DataQualityContent() {
                           <td className="px-4 py-3 font-semibold text-[#111827] dark:text-white">{col.name}</td>
                           <td className="px-4 py-3 text-[#0EA5A4]">{col.type}</td>
                           <td className="px-4 py-3 text-[#667085]">{(col.nullCount || 0).toLocaleString()}</td>
-                          <td className="px-4 py-3 text-[#667085]">{(col.distinctCount || 1).toLocaleString()}</td>
+                          <td className="px-4 py-3 text-[#667085]">{(col.distinctCount || 0).toLocaleString()}</td>
                           <td className="px-4 py-3">
                             <div className="flex items-center gap-2">
                               <div className="w-24 bg-[#F1F4F9] rounded-full h-1.5 overflow-hidden dark:bg-[#1F2937]">

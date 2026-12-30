@@ -2,9 +2,12 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { LoadingState } from "@/components/dashboard/loading-state";
 import { EmptyState } from "@/components/dashboard/empty-state";
+import { ErrorState } from "@/components/dashboard/error-state";
+import { Checkbox } from "@/components/ui/checkbox";
 import { analyticsApi, type ReportItem } from "@/lib/api/analytics-client";
 import { useWorkspace } from "@/lib/workspace/workspace-context";
 import {
@@ -17,7 +20,24 @@ import {
   Search,
 } from "lucide-react";
 
+const MAX_SELECTED = 50;
+
+const isRunning = (report: ReportItem) => report.status === "queued" || report.status === "running";
+
+function typeLabel(report: ReportItem): string {
+  const types = report.configuration?.report_types?.length ? report.configuration.report_types : [report.report_type];
+  return types.map((type) => (type || "").replace(/_/g, " ")).join(", ");
+}
+
 export default function ReportsPage() {
+  return (
+    <React.Suspense fallback={<LoadingState message="Loading workspace reports..." rows={4} />}>
+      <ReportList />
+    </React.Suspense>
+  );
+}
+
+function ReportList() {
   const { activeWorkspaceId, canWriteAnalytics, canManageMembers } = useWorkspace();
   const [reports, setReports] = React.useState<ReportItem[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -25,19 +45,35 @@ export default function ReportsPage() {
   const [statusFilter, setStatusFilter] = React.useState("all");
   const [generatingId, setGeneratingId] = React.useState<string | null>(null);
 
-  const loadReports = React.useCallback(async () => {
+  // The wizard links here with the reports it has just started.
+  const searchParams = useSearchParams();
+  const [selectedIds, setSelectedIds] = React.useState<string[]>(
+    () => (searchParams.get("selected") ?? "").split(",").filter(Boolean).slice(0, MAX_SELECTED)
+  );
+  const [downloading, setDownloading] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const loadReports = React.useCallback(async (quiet = false) => {
     if (!activeWorkspaceId) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!quiet) setLoading(true);
     try {
-      const res = await analyticsApi.getReports(activeWorkspaceId);
-      setReports(res.data?.items || []);
+      const res = await analyticsApi.getReports(activeWorkspaceId, { page_size: 100 });
+      if (res.success) setReports(res.data?.items || []);
+      if (!quiet) setError(res.success ? null : res.message || "The reports could not be loaded.");
     } finally {
       setLoading(false);
     }
   }, [activeWorkspaceId]);
+
+  const anyRunning = reports.some(isRunning);
+  React.useEffect(() => {
+    if (!anyRunning) return;
+    const timer = setInterval(() => void loadReports(true), 2500);
+    return () => clearInterval(timer);
+  }, [anyRunning, loadReports]);
 
   React.useEffect(() => {
     void loadReports();
@@ -47,8 +83,9 @@ export default function ReportsPage() {
     if (!activeWorkspaceId) return;
     setGeneratingId(reportId);
     try {
-      await analyticsApi.generateReport(activeWorkspaceId, reportId);
-      await loadReports();
+      const res = await analyticsApi.generateReport(activeWorkspaceId, reportId);
+      setError(res.success ? null : res.message || "The report could not be generated.");
+      await loadReports(true);
     } finally {
       setGeneratingId(null);
     }
@@ -56,8 +93,10 @@ export default function ReportsPage() {
 
   const handleDelete = async (reportId: string) => {
     if (!activeWorkspaceId || !confirm("Delete this report?")) return;
-    await analyticsApi.deleteReport(activeWorkspaceId, reportId);
-    await loadReports();
+    const res = await analyticsApi.deleteReport(activeWorkspaceId, reportId);
+    setSelectedIds((prev) => prev.filter((id) => id !== reportId));
+    await loadReports(true);
+    if (!res.success) setError(res.message || "The report could not be deleted.");
   };
 
   const handleDownload = async (report: ReportItem) => {
@@ -65,14 +104,41 @@ export default function ReportsPage() {
     const url = analyticsApi.getReportDownloadUrl(activeWorkspaceId, report.id);
     const safeTitle = (report.title || "report").replace(/[^a-zA-Z0-9_-]+/g, "_");
     const ext = (report.output_format || "pdf").toLowerCase();
-    await analyticsApi.downloadFile(url, `${safeTitle}-v${report.current_version || 1}.${ext}`);
+    const res = await analyticsApi.downloadFile(url, `${safeTitle}-v${report.current_version || 1}.${ext}`);
+    setError(res.success ? null : res.message || "The report could not be downloaded.");
   };
+
+  const selected = reports.filter((r) => selectedIds.includes(r.id));
+  const ready = selected.filter((r) => r.status === "completed");
+  const waiting = selected.filter(isRunning);
+  const notReady = selected.length - ready.length - waiting.length;
+
+  const handleDownloadSelected = async () => {
+    if (!activeWorkspaceId || ready.length === 0 || downloading) return;
+    setDownloading(true);
+    try {
+      if (ready.length === 1) {
+        await handleDownload(ready[0]);
+      } else {
+        const url = analyticsApi.getReportsArchiveUrl(activeWorkspaceId, ready.map((r) => r.id));
+        const res = await analyticsApi.downloadFile(url, "lumina-reports.zip");
+        setError(res.success ? null : res.message || "The reports could not be downloaded.");
+      }
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const toggleSelected = (reportId: string) =>
+    setSelectedIds((prev) => (prev.includes(reportId) ? prev.filter((id) => id !== reportId) : [...prev, reportId].slice(0, MAX_SELECTED)));
 
   const filtered = reports.filter((r) => {
     const matchesSearch = r.title.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesStatus = statusFilter === "all" || r.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
+  const selectable = filtered.filter((r) => r.status === "completed").slice(0, MAX_SELECTED);
+  const allSelected = selectable.length > 0 && selectable.every((r) => selectedIds.includes(r.id));
 
   return (
     <div className="space-y-6">
@@ -84,7 +150,7 @@ export default function ReportsPage() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={loadReports}
+              onClick={() => void loadReports()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7EAF0] bg-white px-3 py-2 text-xs font-medium text-[#344054] hover:bg-[#F7F8FC] dark:bg-[#111827] dark:border-[#374151] dark:text-[#D1D5DB]"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -102,6 +168,8 @@ export default function ReportsPage() {
           </div>
         }
       />
+
+      {error && <ErrorState title="Something went wrong" message={error} />}
 
       {loading ? (
         <LoadingState message="Loading workspace reports..." rows={4} />
@@ -134,15 +202,48 @@ export default function ReportsPage() {
               <option value="all">All Statuses</option>
               <option value="completed">Completed</option>
               <option value="draft">Draft</option>
-              <option value="generating">Generating</option>
+              <option value="queued">Queued</option>
+              <option value="running">Generating</option>
               <option value="failed">Failed</option>
             </select>
           </div>
+
+          {selected.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#4F46E5]/30 bg-[#4F46E5]/[0.05] px-4 py-3 text-xs" aria-live="polite">
+              <p className="text-[#344054] dark:text-[#D1D5DB]">
+                <strong>{selected.length} selected</strong>
+                {waiting.length > 0 && ` · ${waiting.length} still being generated`}
+                {notReady > 0 && ` · ${notReady} without a file`}
+              </p>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setSelectedIds([])} className="rounded-lg px-3 py-2 font-medium text-[#667085] hover:text-[#111827] dark:text-[#9CA3AF] dark:hover:text-white">
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadSelected}
+                  disabled={downloading || waiting.length > 0 || ready.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-3.5 py-2 font-medium text-white hover:bg-[#4338CA] disabled:opacity-50"
+                >
+                  {downloading || waiting.length > 0 ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                  {downloading ? "Preparing..." : waiting.length > 0 ? "Generating..." : ready.length > 1 ? `Download ${ready.length} reports (ZIP)` : "Download report"}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="rounded-xl border border-[#E7EAF0] bg-white overflow-x-auto dark:border-[#1F2937] dark:bg-[#111827]">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#F7F8FC] border-b border-[#E7EAF0] text-[#667085] font-medium dark:bg-[#0B0F19] dark:border-[#1F2937]">
                 <tr>
+                  <th className="w-10 px-4 py-3">
+                    <Checkbox
+                      aria-label="Select all finished reports"
+                      checked={allSelected}
+                      disabled={selectable.length === 0}
+                      onCheckedChange={(on) => setSelectedIds(on ? selectable.map((r) => r.id) : [])}
+                    />
+                  </th>
                   <th className="px-4 py-3">Report Title</th>
                   <th className="px-4 py-3">Type</th>
                   <th className="px-4 py-3">Format</th>
@@ -154,13 +255,21 @@ export default function ReportsPage() {
               <tbody className="divide-y divide-[#E7EAF0] dark:divide-[#1F2937]">
                 {filtered.map((rep) => (
                   <tr key={rep.id} className="hover:bg-[#F7F8FC] dark:hover:bg-[#1A2234]">
+                    <td className="px-4 py-3">
+                      <Checkbox
+                        aria-label={`Select ${rep.title}`}
+                        checked={selectedIds.includes(rep.id)}
+                        disabled={rep.status !== "completed" && !selectedIds.includes(rep.id)}
+                        onCheckedChange={() => toggleSelected(rep.id)}
+                      />
+                    </td>
                     <td className="px-4 py-3 font-medium text-[#111827] dark:text-white">
                       <Link href={`/dashboard/reports/${rep.id}`} className="hover:text-[#4F46E5]">
                         {rep.title}
                       </Link>
                     </td>
                     <td className="px-4 py-3 capitalize text-[#667085]">
-                      {rep.report_type?.replace("_", " ")}
+                      {typeLabel(rep)}
                     </td>
                     <td className="px-4 py-3 uppercase font-mono text-[#667085]">{rep.output_format}</td>
                     <td className="px-4 py-3">

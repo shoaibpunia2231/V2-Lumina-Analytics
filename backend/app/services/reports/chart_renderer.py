@@ -151,7 +151,7 @@ def render_correlation_heatmap(correlation_data: Dict[str, Any]) -> Optional[byt
 
     # Limit visual size to 10x10 so annotations stay crisp
     cols = cols[:10]
-    arr = np.array([[0.0 if v is None else float(v) for v in row[:10]] for row in matrix[:10]], dtype=float)
+    arr = np.array([[np.nan if v is None else float(v) for v in row[:10]] for row in matrix[:10]], dtype=float)
     n = len(cols)
 
     fig_size = min(7.4, max(4.6, 0.55 * n + 1.8))
@@ -172,6 +172,9 @@ def render_correlation_heatmap(correlation_data: Dict[str, Any]) -> Optional[byt
     for i in range(n):
         for j in range(n):
             val = arr[i, j]
+            if np.isnan(val):
+                ax.text(j, i, "n/a", ha="center", va="center", color=SLATE_600, fontsize=7)
+                continue
             txt_color = "white" if abs(val) >= 0.55 else SLATE_900
             ax.text(j, i, f"{val:.2f}", ha="center", va="center", color=txt_color, fontsize=7, fontweight="bold" if i != j and abs(val) >= 0.5 else "normal")
 
@@ -194,9 +197,9 @@ def render_ml_chart(ml_summary: Dict[str, Any]) -> Optional[bytes]:
     if leaderboard:
         ax1 = fig.add_subplot(1, panels, p_idx)
         p_idx += 1
-        top_models = leaderboard[:6][::-1]
+        top_models = [m for m in leaderboard if m.get("primary_metric_value") is not None][:6][::-1]
         names = [str(m.get("algorithm", "")).replace("_", " ").upper()[:18] for m in top_models]
-        vals = [float(m.get("primary_metric_value") or 0.0) for m in top_models]
+        vals = [float(m["primary_metric_value"]) for m in top_models]
         ax1.barh(names, vals, color=INDIGO, height=0.58)
         metric_name = str(ml_summary.get("primary_metric") or "score").upper()
         ax1.set_title(f"Model Comparison ({metric_name})", fontsize=9.5, fontweight="bold", color=SLATE_900)
@@ -257,14 +260,21 @@ def render_forecast_chart(forecast_summary: Dict[str, Any]) -> Optional[bytes]:
 
     x = np.arange(len(samples))
     labels = [str(p.get("timestamp") or idx)[:10] for idx, p in enumerate(samples)]
-    vals = np.array([float(p.get("forecast_value") or 0.0) for p in samples], dtype=float)
-    lows = np.array([float(p.get("lower_bound") if p.get("lower_bound") is not None else v) for p, v in zip(samples, vals)], dtype=float)
-    highs = np.array([float(p.get("upper_bound") if p.get("upper_bound") is not None else v) for p, v in zip(samples, vals)], dtype=float)
+
+    def column(key: str) -> np.ndarray:
+        return np.array([np.nan if p.get(key) is None else float(p[key]) for p in samples], dtype=float)
+
+    observed = column("actual_value")
+    is_future = np.array([p.get("point_type") != "historical" for p in samples])
+    predicted = np.where(is_future, column("forecast_value"), np.nan)
 
     fig = Figure(figsize=(7.4, 2.8))
     ax = fig.add_subplot(111)
-    ax.fill_between(x, lows, highs, color=TEAL, alpha=0.18, label="95% Confidence Interval")
-    ax.plot(x, vals, color=INDIGO, marker="o", markersize=3.5, linewidth=2.0, label="Forecast")
+    ax.fill_between(x, np.where(is_future, column("lower_bound"), np.nan), np.where(is_future, column("upper_bound"), np.nan),
+                    color=TEAL, alpha=0.18, label="95% prediction interval")
+    if np.isfinite(observed).any():
+        ax.plot(x, observed, color=SLATE_600, linewidth=1.8, label="Observed")
+    ax.plot(x, predicted, color=INDIGO, marker="o", markersize=3.5, linewidth=2.0, linestyle="--", label="Forecast")
 
     step = max(1, len(labels) // 6)
     ax.set_xticks(x[::step])

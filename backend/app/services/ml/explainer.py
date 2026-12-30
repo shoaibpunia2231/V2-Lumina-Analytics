@@ -78,7 +78,8 @@ def compute_feature_importance(
 
         # Resolve one-hot encoded categories back to original feature name if matched
         matched_orig = None
-        for orig in original_features:
+        # Longest names first, so "city_size" is not credited to a feature called "city".
+        for orig in sorted(original_features, key=len, reverse=True):
             if name == orig or name.startswith(f"{orig}_"):
                 matched_orig = orig
                 break
@@ -91,7 +92,7 @@ def compute_feature_importance(
     if total_score > 0:
         norm_scores = {k: v / total_score for k, v in feat_scores.items()}
     else:
-        norm_scores = {k: 0.0 for k in feat_scores.items()}
+        norm_scores = {k: 0.0 for k in feat_scores}
 
     # Sort descending
     sorted_feats = sorted(norm_scores.items(), key=lambda item: item[1], reverse=True)

@@ -6,7 +6,14 @@ import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { BrandLogo } from "@/components/layout/brand-logo";
 import { DASHBOARD_NAV, type NavItem, type NavGroup } from "@/lib/constants/dashboard-nav";
-import { analyticsApi, type NotificationItem } from "@/lib/api/analytics-client";
+import { ErrorState } from "@/components/dashboard/error-state";
+import { LoadingState } from "@/components/dashboard/loading-state";
+import {
+  API_REACHABLE_EVENT,
+  SESSION_EXPIRED_EVENT,
+  analyticsApi,
+  type NotificationItem,
+} from "@/lib/api/analytics-client";
 import { WorkspaceProvider, useWorkspace } from "@/lib/workspace/workspace-context";
 import { CommandCenter } from "@/components/dashboard/command-center";
 import { useTheme } from "@/components/providers/theme-provider";
@@ -28,6 +35,7 @@ import {
   Settings,
   Users,
   FileCheck,
+  ClipboardList,
   PanelLeftClose,
   PanelLeftOpen,
   Bell,
@@ -64,6 +72,7 @@ const ICON_MAP: Record<string, LucideIcon> = {
   Settings,
   Users,
   FileCheck,
+  ClipboardList,
 };
 
 function SidebarNavItem({
@@ -184,6 +193,7 @@ function DashboardHeader({
   const [notifications, setNotifications] = React.useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = React.useState(0);
   const [loadingNotifs, setLoadingNotifs] = React.useState(false);
+  const [signOutError, setSignOutError] = React.useState<string | null>(null);
   const [signingOut, setSigningOut] = React.useState(false);
   const [isMac, setIsMac] = React.useState(false);
 
@@ -264,12 +274,18 @@ function DashboardHeader({
 
   const handleSignOut = async () => {
     setSigningOut(true);
+    setSignOutError(null);
     try {
-      await analyticsApi.logout();
+      const res = await analyticsApi.logout();
+      // 401 means the session had already ended.
+      if (!res.success && res.status !== 401) {
+        setSignOutError("Signing out failed. You are still signed in.");
+        return;
+      }
+      // A full page load clears everything the previous user had in memory.
+      window.location.replace("/sign-in");
     } finally {
-      setUserMenuOpen(false);
       setSigningOut(false);
-      router.push("/sign-in");
     }
   };
 
@@ -311,7 +327,7 @@ function DashboardHeader({
 
   return (
     <>
-      <header className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b border-[#E7EAF0] bg-white px-4 lg:px-6 dark:border-[#1F2937] dark:bg-[#111827]">
+      <header className="sticky top-0 z-40 flex h-14 items-center gap-2 border-b sm:gap-3 border-[#E7EAF0] bg-white px-4 lg:px-6 dark:border-[#1F2937] dark:bg-[#111827]">
         {/* Sidebar toggle */}
         <button
           type="button"
@@ -331,7 +347,7 @@ function DashboardHeader({
         <button
           type="button"
           onClick={onOpenCommandCenter}
-          className="flex flex-1 max-w-md items-center justify-between gap-3 rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] px-3 py-1.5 text-sm text-[#667085] hover:border-[#D0D5DD] hover:text-[#111827] transition-colors dark:border-[#374151] dark:bg-[#0B0F19] dark:text-[#9CA3AF] dark:hover:text-white"
+          className="flex min-w-0 flex-1 max-w-md items-center justify-between gap-3 rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] px-3 py-1.5 text-sm text-[#667085] hover:border-[#D0D5DD] hover:text-[#111827] transition-colors dark:border-[#374151] dark:bg-[#0B0F19] dark:text-[#9CA3AF] dark:hover:text-white"
           aria-label="Open Command Center search"
         >
           <span className="flex items-center gap-2 truncate">
@@ -343,10 +359,10 @@ function DashboardHeader({
           </kbd>
         </button>
 
-        <div className="flex-1" />
+        <div className="hidden flex-1 sm:block" />
 
         {/* Right Controls */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           {/* Workspace Switcher */}
           <div className="relative" ref={wsRef}>
             <button
@@ -356,9 +372,10 @@ function DashboardHeader({
               aria-expanded={wsMenuOpen}
               aria-haspopup="true"
               title="Switch active workspace"
+              aria-label={`Workspace: ${activeWorkspace?.name || "none"}`}
             >
               <Building2 className="h-3.5 w-3.5 text-[#4F46E5]" />
-              <span className="max-w-[130px] truncate">
+              <span className="hidden max-w-[130px] truncate sm:inline">
                 {activeWorkspace?.name || "Workspace"}
               </span>
               <span className="hidden md:inline-flex rounded bg-[#F1F4F9] px-1.5 py-0.5 text-[10px] font-semibold text-[#667085] dark:bg-[#1A2234] dark:text-[#9CA3AF]">
@@ -368,7 +385,7 @@ function DashboardHeader({
             </button>
 
             {wsMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl border border-[#E7EAF0] bg-white shadow-lg py-1.5 z-50 dark:border-[#374151] dark:bg-[#111827]">
+              <div className="fixed inset-x-3 top-14 mt-1.5 rounded-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:w-64 border border-[#E7EAF0] bg-white shadow-lg py-1.5 z-50 dark:border-[#374151] dark:bg-[#111827]">
                 <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#98A2B3]">
                   Workspaces ({workspaces.length})
                 </div>
@@ -479,7 +496,7 @@ function DashboardHeader({
             </button>
 
             {notifOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-80 sm:w-96 rounded-xl border border-[#E7EAF0] bg-white shadow-xl z-50 overflow-hidden dark:border-[#374151] dark:bg-[#111827]">
+              <div className="fixed inset-x-3 top-14 mt-1.5 rounded-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:w-96 border border-[#E7EAF0] bg-white shadow-xl z-50 overflow-hidden dark:border-[#374151] dark:bg-[#111827]">
                 <div className="flex items-center justify-between px-4 py-3 border-b border-[#E7EAF0] dark:border-[#1F2937]">
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-semibold text-[#111827] dark:text-white">
@@ -598,6 +615,7 @@ function DashboardHeader({
                   <LogOut className="h-4 w-4" />
                   {signingOut ? "Signing out..." : "Sign out"}
                 </button>
+                {signOutError && <p role="alert" className="px-3 pb-2 text-xs text-[#DC2626]">{signOutError}</p>}
               </div>
             )}
           </div>
@@ -736,7 +754,8 @@ function MobileSidebarOverlay({
 
 function ShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { activeWorkspaceId, activeWorkspace } = useWorkspace();
+  const { activeWorkspaceId, activeWorkspace, user, loading, loadError, refreshContext } = useWorkspace();
+  const [reachable, setReachable] = React.useState(true);
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [commandOpen, setCommandOpen] = React.useState(false);
@@ -744,6 +763,27 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     setMobileOpen(false);
   }, [pathname]);
+
+  // The API decides whether a session is valid. When it says no, go to sign-in and come back afterwards.
+  React.useEffect(() => {
+    const onExpired = () => {
+      const here = window.location.pathname + window.location.search;
+      window.location.replace(`/sign-in?expired=1&next=${encodeURIComponent(here)}`);
+    };
+    const onReachable = (event: Event) => setReachable((event as CustomEvent<boolean>).detail);
+    // A page restored by the Back button after signing out must check the session again.
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    window.addEventListener(API_REACHABLE_EVENT, onReachable);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+      window.removeEventListener(API_REACHABLE_EVENT, onReachable);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, []);
 
   // Global Cmd+K / Ctrl+K shortcut
   React.useEffect(() => {
@@ -757,8 +797,23 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
+  // Nothing of the dashboard is shown before the server has confirmed the session.
+  if (!user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F7F8FC] p-6 dark:bg-[#0B0F19]">
+        <div className="w-full max-w-lg">
+          {loadError && !loading ? (
+            <ErrorState title="The dashboard could not be opened" message={loadError} onRetry={() => void refreshContext()} />
+          ) : (
+            <LoadingState message="Checking your session..." rows={3} />
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex h-screen overflow-hidden bg-[#F7F8FC] dark:bg-[#0B0F19]">
+    <div data-shell className="flex h-screen overflow-hidden bg-[#F7F8FC] dark:bg-[#0B0F19]">
       {/* Compact Left Navigation Rail */}
       <aside
         className={cn(
@@ -831,7 +886,13 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           onOpenCommandCenter={() => setCommandOpen(true)}
         />
 
-        <div className="flex-1 overflow-y-auto">
+        {!reachable && (
+          <p role="alert" className="border-b border-[#DC2626]/25 bg-[#DC2626]/8 px-6 py-2 text-xs font-medium text-[#DC2626]">
+            The server cannot be reached right now. Data on this page may be missing or out of date.
+          </p>
+        )}
+
+        <div data-shell-scroll className="flex-1 overflow-y-auto">
           <div
             key={activeWorkspaceId || "default"}
             className="p-5 lg:p-7 max-w-[1480px] mx-auto"

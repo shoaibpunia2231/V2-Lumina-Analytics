@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { SiteHeader } from "@/components/layout/site-header";
 import { SiteFooter } from "@/components/layout/site-footer";
 
-const BARE_ROUTES = ["/sign-in", "/sign-up", "/forgot-password", "/dashboard"];
+const BARE_ROUTES = ["/sign-in", "/sign-up", "/forgot-password", "/reset-password", "/dashboard"];
 
 export function LayoutShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();

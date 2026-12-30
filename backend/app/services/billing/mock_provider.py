@@ -102,21 +102,22 @@ class MockBillingProvider(BaseBillingProvider):
         payload: bytes,
         signature: Optional[str],
     ) -> Dict[str, Any]:
-        try:
-            data = json.loads(payload.decode("utf-8"))
-        except Exception as e:
-            raise BillingProviderError(f"Invalid JSON payload: {e}")
-
-        # If a secret is configured and signature provided, check signature
+        # Unsigned events are accepted only for local development without a secret.
+        # Anywhere else they would let anyone change the plan of a workspace.
         secret = settings.BILLING_WEBHOOK_SECRET
-        if secret and signature:
+        if not secret and settings.is_production:
+            raise BillingProviderError("Webhooks are disabled: no webhook secret is configured.")
+        if secret:
             expected = hmac.new(
                 secret.encode("utf-8"),
                 payload,
                 hashlib.sha256,
             ).hexdigest()
-            if not hmac.compare_digest(signature, expected):
+            if not hmac.compare_digest((signature or "").encode("utf-8"), expected.encode("utf-8")):
                 raise BillingProviderError("Invalid webhook signature.")
 
-        return data
+        try:
+            return json.loads(payload.decode("utf-8"))
+        except ValueError:
+            raise BillingProviderError("Invalid JSON payload.")
 

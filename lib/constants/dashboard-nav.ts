@@ -62,16 +62,16 @@ export const DASHBOARD_NAV: NavGroup[] = [
         description: "Descriptive statistics, correlations, and hypothesis tests",
       },
       {
-        label: "Machine Learning",
-        href: "/dashboard/machine-learning",
-        icon: "Brain",
-        description: "Model Lab — train, evaluate, and compare models",
-      },
-      {
         label: "Anomaly Detection",
         href: "/dashboard/anomalies",
         icon: "AlertTriangle",
         description: "Outlier detection and feature contribution analysis",
+      },
+      {
+        label: "Machine Learning",
+        href: "/dashboard/machine-learning",
+        icon: "Brain",
+        description: "Model Lab — train, evaluate, and compare models",
       },
       {
         label: "Forecasting",
@@ -88,7 +88,13 @@ export const DASHBOARD_NAV: NavGroup[] = [
         label: "AI Insights",
         href: "/dashboard/ai-insights",
         icon: "Sparkles",
-        description: "Evidence-grounded findings and executive summaries",
+        description: "Evidence-grounded findings",
+      },
+      {
+        label: "Executive Summary",
+        href: "/dashboard/executive-summary",
+        icon: "ClipboardList",
+        description: "Run the full analysis and read or export its validated summary",
       },
       {
         label: "Ask Data",
@@ -111,7 +117,7 @@ export const DASHBOARD_NAV: NavGroup[] = [
         label: "Jobs",
         href: "/dashboard/jobs",
         icon: "Activity",
-        description: "Background execution runs and cluster logs",
+        description: "Recent background runs of all modules",
       },
       {
         label: "Members",

@@ -40,8 +40,14 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
+# env files: secrets never go into Git, only the templates
+.env
+.env.*
 !.env.example
+
+# uploaded data, reports and trained models of real workspaces
+backend/storage/
+.tmp/
 
 # vercel
 .vercel

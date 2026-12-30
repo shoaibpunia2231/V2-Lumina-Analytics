@@ -5,6 +5,7 @@ import Link from "next/link";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { ApiStatusBadge } from "@/components/dashboard/api-status-badge";
 import { LoadingState } from "@/components/dashboard/loading-state";
+import { ErrorState } from "@/components/dashboard/error-state";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import {
   analyticsApi,
@@ -34,6 +35,7 @@ export default function AiInsightsPage() {
   const [loading, setLoading] = React.useState(true);
   const [isGenerating, setIsGenerating] = React.useState(false);
   const [isLoadingSummary, setIsLoadingSummary] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
   const [apiMeta, setApiMeta] = React.useState<{ isLive: boolean; latencyMs?: number }>({
     isLive: false,
   });
@@ -66,11 +68,15 @@ export default function AiInsightsPage() {
       const res = await analyticsApi.getDatasetInsights(selectedDatasetId, cat);
       if (!active) return;
       setApiMeta({ isLive: res.isLive, latencyMs: res.latencyMs });
-      if (res.data && res.data.length > 0) {
+      if (!res.success || res.data.length > 0 || cat || !canWriteAnalytics) {
+        // An empty category stays empty: generating again would replace all insights.
         setInsights(res.data);
+        setError(res.success ? null : res.message || "The insights could not be loaded.");
       } else {
         const genRes = await analyticsApi.generateDatasetInsights(selectedDatasetId);
-        if (active && genRes.data) setInsights(genRes.data);
+        if (!active) return;
+        setInsights(genRes.data || []);
+        setError(genRes.success ? null : genRes.message || "The insights could not be generated.");
       }
       setIsGenerating(false);
 
@@ -81,14 +87,15 @@ export default function AiInsightsPage() {
     return () => {
       active = false;
     };
-  }, [selectedDatasetId, categoryFilter, summaryStyle]);
+  }, [selectedDatasetId, categoryFilter, summaryStyle, canWriteAnalytics]);
 
   const handleRegenerateInsights = async () => {
     if (!selectedDatasetId) return;
     setIsGenerating(true);
     const res = await analyticsApi.generateDatasetInsights(selectedDatasetId);
     setApiMeta({ isLive: res.isLive, latencyMs: res.latencyMs });
-    if (res.data) setInsights(res.data);
+    if (res.success) setInsights(res.data);
+    setError(res.success ? null : res.message || "The insights could not be generated.");
     setIsGenerating(false);
   };
 
@@ -98,6 +105,7 @@ export default function AiInsightsPage() {
     const res = await analyticsApi.generateExecutiveSummary(selectedDatasetId, summaryStyle);
     setApiMeta({ isLive: res.isLive, latencyMs: res.latencyMs });
     if (res.data) setExecutiveSummary(res.data);
+    setError(res.success ? null : res.message || "The summary could not be generated.");
     setIsLoadingSummary(false);
   };
 
@@ -186,6 +194,8 @@ export default function AiInsightsPage() {
             </div>
           </div>
 
+          {error && <ErrorState message={error} />}
+
           {activeTab === "insights" ? (
             <div className="space-y-4">
               {/* Category Filter */}
@@ -270,7 +280,7 @@ export default function AiInsightsPage() {
                           </span>
                           <span className="inline-flex items-center gap-1.5">
                             <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
-                            {currentDataset ? `${currentDataset.rows.toLocaleString()} records` : "Verified rows"}
+                            {`${(currentDataset?.rows ?? 0).toLocaleString()} records`}
                           </span>
                           <span className="inline-flex items-center gap-1.5">
                             <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
@@ -278,7 +288,7 @@ export default function AiInsightsPage() {
                           </span>
                           <span className="inline-flex items-center gap-1.5">
                             <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
-                            {ins.evidence_strength || "high"} evidence
+                            {ins.evidence_strength ? `${ins.evidence_strength} evidence` : "Evidence not rated"}
                           </span>
                         </div>
                       </div>
@@ -327,8 +337,16 @@ export default function AiInsightsPage() {
                 </div>
               </div>
 
+              <p className="rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] p-3 text-xs text-[#667085] dark:border-[#1F2937] dark:bg-[#0B0F19] dark:text-[#9CA3AF]">
+                A short text from the results stored so far. For the complete summary with charts and exports, open the{" "}
+                <Link href={`/dashboard/executive-summary?dataset=${encodeURIComponent(selectedDatasetId)}`} className="font-medium text-[#4F46E5] hover:underline">
+                  Executive Summary page
+                </Link>
+                .
+              </p>
+
               {executiveSummary ? (
-                <div className="space-y-3 text-sm text-[#344054] dark:text-[#D1D5DB] leading-relaxed">
+                <div className="space-y-3 text-sm text-[#344054] dark:text-[#D1D5DB] leading-relaxed break-words">
                   <p className="font-semibold text-[#111827] dark:text-white">
                     {executiveSummary.title}
                   </p>

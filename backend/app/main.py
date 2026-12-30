@@ -4,11 +4,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-import helpers.date_helper
-import helpers.file_helper
-import helpers.string_helper
-import helpers.validation_helper
-
 from app.api.deps import get_db
 from app.api.v1.health import liveness_probe, readiness_probe
 from app.api.v1.router import api_router
@@ -27,7 +22,10 @@ from app.db.session import engine
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup configuration validation, DB verification, and shutdown cleanup."""
+    settings.validate_runtime_config()
     settings.validate_production_config()
+    if settings.is_production and settings.EMAIL_PROVIDER == "mock":
+        logger.warning("EMAIL_PROVIDER=mock: password reset and notification emails will not be delivered.")
     logger.info("Initializing %s in %s mode...", settings.PROJECT_NAME, settings.ENVIRONMENT)
     try:
         with engine.connect() as conn:
@@ -61,11 +59,15 @@ app.add_middleware(CSRFMiddleware)
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
-# Explicit CORS configuration (wildcards rejected in Settings)
+# Explicit CORS configuration (wildcards rejected in Settings). Private-network origins are
+# trusted only outside production; production accepts CORS_ORIGINS and nothing else.
+_DEV_ORIGIN_REGEX = (
+    r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$"
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$",
+    allow_origin_regex=None if settings.is_production else _DEV_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID", "Authorization"],

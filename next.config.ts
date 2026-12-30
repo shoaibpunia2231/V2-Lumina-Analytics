@@ -25,10 +25,31 @@ function getDynamicLanDevOrigins(): string[] {
   return Array.from(origins);
 }
 
+/**
+ * Next.js puts small inline scripts in statically rendered pages, so script-src needs
+ * 'unsafe-inline' unless every page is rendered per request with a nonce. Scripts from other
+ * origins and eval stay blocked in production; development tools need eval and a websocket.
+ */
+function contentSecurityPolicy(): string {
+  const dev = process.env.NODE_ENV !== "production";
+  const api = process.env.NEXT_PUBLIC_API_BASE_URL;
+  const connect = ["'self'", ...(api ? [new URL(api).origin] : []), ...(dev ? ["ws:", "http://localhost:*", "http://127.0.0.1:*"] : [])];
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    `connect-src ${connect.join(" ")}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
 const nextConfig: NextConfig = {
-  typescript: {
-    ignoreBuildErrors: true,
-  },
+  poweredByHeader: false,
   experimental: {
     optimizePackageImports: ["lucide-react"],
   },
@@ -45,11 +66,7 @@ const nextConfig: NextConfig = {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
           },
-          {
-            key: "Content-Security-Policy",
-            value:
-              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://192.168.*:8000 ws: wss: https:; frame-ancestors 'none';",
-          },
+          { key: "Content-Security-Policy", value: contentSecurityPolicy() },
         ],
       },
     ];
@@ -67,6 +84,7 @@ const nextConfig: NextConfig = {
       { source: "/anomaly", destination: "/dashboard/anomalies" },
       { source: "/forecasting", destination: "/dashboard/forecasting" },
       { source: "/insights", destination: "/dashboard/ai-insights" },
+      { source: "/summary", destination: "/dashboard/executive-summary" },
       { source: "/ask", destination: "/dashboard/ask-data" },
       { source: "/reports", destination: "/dashboard/reports" },
       { source: "/jobs", destination: "/dashboard/jobs" },

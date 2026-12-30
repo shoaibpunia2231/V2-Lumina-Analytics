@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from app.db.models.ml import TaskType
+from app.services.dtypes import is_identifier, is_text
 
 
 def detect_task_type(
@@ -45,7 +46,7 @@ def detect_task_type(
         return TaskType.CLASSIFICATION, warnings
 
     # 3. String / Object / Categorical -> Classification
-    if pd.api.types.is_object_dtype(clean_series) or isinstance(clean_series.dtype, pd.CategoricalDtype):
+    if is_text(clean_series) or isinstance(clean_series.dtype, pd.CategoricalDtype):
         if num_unique > 50 and (num_unique / total_valid) > 0.5:
             warnings.append(
                 f"Target column '{series.name}' appears to be a high-cardinality identifier ({num_unique} unique text values). Not suitable as an ML target."
@@ -101,15 +102,11 @@ def inspect_dataset_ml_schema(
         is_numeric = bool(pd.api.types.is_numeric_dtype(series))
         is_bool = bool(pd.api.types.is_bool_dtype(series))
         is_datetime = bool(pd.api.types.is_datetime64_any_dtype(series))
-        is_string = bool(pd.api.types.is_object_dtype(series) or isinstance(series.dtype, pd.CategoricalDtype))
+        is_string = bool(is_text(series) or isinstance(series.dtype, pd.CategoricalDtype))
 
         # Detect high-cardinality identifiers
-        is_id = False
-        col_lower = str(col).lower()
-        if any(term in col_lower for term in ("id", "uuid", "guid", "token", "hash", "key", "index")):
-            if unique_count > total_rows * 0.8:
-                is_id = True
-        elif is_string and unique_count > 500 and (unique_count / max(total_rows, 1)) > 0.95:
+        is_id = is_identifier(series)
+        if not is_id and is_string and unique_count > 500 and (unique_count / max(total_rows, 1)) > 0.95:
             is_id = True
 
         # Assign feature classification

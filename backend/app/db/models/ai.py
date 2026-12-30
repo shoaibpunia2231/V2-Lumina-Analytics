@@ -266,6 +266,16 @@ class AIExecutiveSummary(Base, TimestampMixin):
     """
     __tablename__ = "ai_executive_summaries"
 
+    # Set only on summaries built by a completed analytics workflow.
+    execution_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("workflow_executions.id", ondelete="CASCADE"),
+        nullable=True,
+        unique=True,
+    )
+    # Complete validated summary (all sections and chart data); the page and exports read only this.
+    payload: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         primary_key=True,

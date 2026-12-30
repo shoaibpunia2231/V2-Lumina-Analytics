@@ -334,7 +334,7 @@ def ingest_dataset_stream(
                 title=f"Dataset Ready: {display_name}",
                 message=f"Uploaded and standardized {dataset.row_count or 0} rows across {dataset.column_count or 0} columns.",
                 severity=NotificationSeverity.SUCCESS,
-                link_url=f"/dashboard/datasets/{dataset.id}",
+                link_url="/dashboard/datasets",
                 metadata={"dataset_id": str(dataset.id)},
             )
         else:
@@ -346,7 +346,7 @@ def ingest_dataset_stream(
                 title=f"Dataset Processing Issue: {display_name}",
                 message=dataset.error_message or "Standardization encountered an issue; raw file preserved.",
                 severity=NotificationSeverity.WARNING,
-                link_url=f"/dashboard/datasets/{dataset.id}",
+                link_url="/dashboard/datasets",
                 metadata={"dataset_id": str(dataset.id)},
             )
 

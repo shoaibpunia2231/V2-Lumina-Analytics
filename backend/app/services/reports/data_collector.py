@@ -13,12 +13,27 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
 from app.db.models.dataset import Dataset
-from app.db.models.analysis import AnalysisResult, AnalysisType, AnalysisStatus
-from app.db.models.ml import ModelTrainingRun, TrainedModel, ModelEvaluation, TrainingRunStatus
-from app.db.models.anomaly import AnomalyDetectionRun, AnomalyResultRecord, AnomalyRunStatus
-from app.db.models.forecast import ForecastRun, ForecastResultRecord, ForecastRunStatus
+from app.db.models.analysis import AnalysisType
+from app.db.models.anomaly import AnomalyResultRecord
+from app.db.models.forecast import ForecastResultRecord
 from app.db.models.ai import AIInsight, AIExecutiveSummary
+from app.services.latest_results import (
+    cv_score,
+    latest_analysis,
+    latest_anomaly_run,
+    latest_forecast_run,
+    latest_training_run,
+    model_evaluation,
+    ranked_models,
+)
+from app.services.profiling_service import _get_silver_parquet_path
+from app.services.quality_scoring import score_quality
 from app.services.storage import get_storage_service
+from app.services.value_repair import repair_types
+
+
+class ReportDataError(ValueError):
+    """The data a report depends on is missing or unreadable."""
 
 
 class ReportDataBundle:
@@ -44,20 +59,24 @@ class ReportDataBundle:
         self.executive_summary: Optional[Dict[str, Any]] = None
         self.lineage: Dict[str, Any] = {}
         self.include_charts: bool = True
+        # None means every section; otherwise only the sections chosen for the report.
         self.included_sections: Optional[List[str]] = None
 
+    def wants(self, section_id: str) -> bool:
+        return self.included_sections is None or section_id in self.included_sections
 
-def _compute_dataframe_analytics(df: pd.DataFrame, bundle: ReportDataBundle) -> None:
-    """Computes deterministic quality, distribution, statistical, and correlation analytics on df."""
+
+def _compute_dataframe_analytics(df: pd.DataFrame, bundle: ReportDataBundle, original: Optional[pd.DataFrame] = None) -> None:
+    """
+    Computes deterministic quality, distribution, statistical, and correlation analytics on df.
+    `original` is the file as uploaded, if df was repaired: quality describes the upload.
+    """
     if df is None or len(df) == 0:
         return
 
     n_rows = len(df)
     n_cols = len(df.columns)
-    total_cells = n_rows * n_cols
-    total_missing = int(df.isna().sum().sum())
-    completeness_pct = round(((total_cells - total_missing) / total_cells) * 100.0, 2) if total_cells > 0 else 100.0
-    duplicate_count = int(df.duplicated().sum())
+    quality = score_quality(df if original is None else original)
 
     # Per-column completeness and schema profiling
     col_completeness: List[Dict[str, Any]] = []
@@ -122,7 +141,7 @@ def _compute_dataframe_analytics(df: pd.DataFrame, bundle: ReportDataBundle) -> 
                             "counts": [int(c) for c in counts],
                             "edges": [round(float(e), 4) for e in edges],
                         })
-        else:
+        elif not pd.api.types.is_datetime64_any_dtype(s):  # single dates are not categories
             vc = s.fillna("Missing").astype(str).value_counts().head(8)
             categorical_stats.append({
                 "column": str(col),
@@ -144,17 +163,20 @@ def _compute_dataframe_analytics(df: pd.DataFrame, bundle: ReportDataBundle) -> 
     if not bundle.schema_columns:
         bundle.schema_columns = col_completeness
 
-    # Populate quality if missing or incomplete
-    if not bundle.quality or "completeness_score" not in bundle.quality:
-        bundle.quality = {
-            **(bundle.quality or {}),
-            "completeness_score": completeness_pct,
-            "validity_score": completeness_pct,
-            "duplicate_count": duplicate_count,
-            "missing_cells_count": total_missing,
-            "total_rows": n_rows,
-            "total_columns": n_cols,
-        }
+    bundle.quality = {
+        **(bundle.quality or {}),
+        "completeness_score": quality["scores"]["completeness"],
+        "uniqueness_score": quality["scores"]["uniqueness"],
+        "validity_score": quality["scores"]["validity"],
+        "consistency_score": quality["scores"]["consistency"],
+        "overall_score": quality["scores"]["overall"],
+        "formulas": quality["formulas"],
+        "duplicate_count": quality["duplicate_rows"],
+        "missing_cells_count": quality["missing_cells"],
+        "outlier_count": quality["outlier_values"],
+        "total_rows": n_rows if original is None else len(original),
+        "total_columns": n_cols,
+    }
 
     # Compute correlation matrix across non-constant numeric columns
     if len(numeric_cols) >= 2:
@@ -184,23 +206,32 @@ def _compute_dataframe_analytics(df: pd.DataFrame, bundle: ReportDataBundle) -> 
         }
 
 
+def describe_contributions(contributions: Any) -> str:
+    """Short text naming the features that contributed most to an anomaly score."""
+    if isinstance(contributions, dict):
+        ranked = sorted(contributions.items(), key=lambda item: abs(float(item[1] or 0)), reverse=True)
+        return "; ".join(f"{name} ({float(value or 0):.2f})" for name, value in ranked[:3])
+    return "; ".join(str(item) for item in (contributions or [])[:3])
+
+
 def _synthesize_deterministic_summary(bundle: ReportDataBundle) -> Dict[str, Any]:
     """Creates an evidence-grounded executive summary if no AI summary record is stored yet."""
     ds = bundle.dataset_info or {}
     ds_name = ds.get("name", "Workspace Dataset")
     rows = ds.get("row_count") or 0
     cols = ds.get("column_count") or len(bundle.schema_columns) or 0
-    comp = (bundle.quality or {}).get("completeness_score", 100.0)
+    comp = (bundle.quality or {}).get("completeness_score")
+    comp_text = f"{comp:.1f}%" if comp is not None else "not measured"
     dups = (bundle.quality or {}).get("duplicate_count", 0)
     missing_cells = (bundle.quality or {}).get("missing_cells_count", 0)
 
     summary_parts = [
         f"This report summarizes verified analytical findings for {ds_name} ({rows:,} rows across {cols} columns). "
-        f"Dataset completeness stands at {comp:.1f}% with {missing_cells:,} missing cells and {dups:,} duplicate rows."
+        f"Dataset completeness is {comp_text} with {missing_cells:,} missing cells and {dups:,} duplicate rows."
     ]
     findings: List[str] = [
         f"Dataset scale: {rows:,} total observations across {len(bundle.numeric_stats)} numeric and {len(bundle.categorical_stats)} categorical features.",
-        f"Data quality completeness is {comp:.1f}% ({missing_cells:,} missing cells, {dups:,} exact duplicates).",
+        f"Data quality completeness is {comp_text} ({missing_cells:,} missing cells, {dups:,} exact duplicates).",
     ]
     recommendations: List[str] = []
 
@@ -237,8 +268,8 @@ def _synthesize_deterministic_summary(bundle: ReportDataBundle) -> Dict[str, Any
             recommendations.append(
                 f"Evaluate multicollinearity between '{top['column_1']}' and '{top['column_2']}' (r = {top['correlation']:.2f}) during feature selection."
             )
-    if not recommendations:
-        recommendations.append("Dataset completeness and structural integrity are healthy; proceed to predictive modeling or executive KPI monitoring.")
+    if not recommendations and bundle.quality:
+        recommendations.append("No missing values, duplicate rows or strongly collinear columns were found, so no cleaning step is recommended.")
 
     return {
         "summary_type": "deterministic_grounded",
@@ -277,15 +308,18 @@ def collect_report_data(
     }
 
     dataset: Optional[Dataset] = None
+    ver: Optional[int] = dataset_version
     loaded_df: Optional[pd.DataFrame] = None
 
     # 1. Dataset Overview & Live DataFrame Loading
     if dataset_id:
         dataset = (
             db.query(Dataset)
-            .filter(Dataset.id == dataset_id, Dataset.workspace_id == workspace_id)
+            .filter(Dataset.id == dataset_id, Dataset.workspace_id == workspace_id, Dataset.is_deleted.is_(False))
             .first()
         )
+        if not dataset:
+            raise ReportDataError("The dataset of this report no longer exists.")
         if dataset:
             ver = dataset_version if dataset_version is not None else dataset.active_version
             bundle.dataset_info = {
@@ -321,13 +355,9 @@ def collect_report_data(
 
             try:
                 storage = get_storage_service()
-                parquet_art = next(
-                    (a for a in dataset.artifacts if a.layer in ("gold", "silver") and storage.exists(a.storage_key)),
-                    None,
-                )
-                if parquet_art:
-                    local_path = storage.get_local_path(parquet_art.storage_key)
-                    loaded_df = pd.read_parquet(local_path)
+                parquet_path = _get_silver_parquet_path(dataset, storage)
+                if parquet_path:
+                    loaded_df = pd.read_parquet(parquet_path)
                 elif dataset.storage_key and storage.exists(dataset.storage_key):
                     local_path = storage.get_local_path(dataset.storage_key)
                     if dataset.file_format == "csv":
@@ -338,154 +368,86 @@ def collect_report_data(
                         loaded_df = pd.read_json(local_path)
                     else:
                         loaded_df = pd.read_parquet(local_path)
+            except (OSError, ValueError) as exc:
+                raise ReportDataError(
+                    f"The stored file of dataset '{dataset.display_name}' could not be read, so no report was produced."
+                ) from exc
 
-                if loaded_df is not None:
-                    if len(loaded_df) > 50000:
-                        sample_df = loaded_df.sample(n=50000, random_state=42)
-                    else:
-                        sample_df = loaded_df
-                    bundle.data_preview = sample_df.head(10).to_dict(orient="records")
-                    _compute_dataframe_analytics(sample_df, bundle)
-                elif dataset.preview_data:
-                    bundle.data_preview = dataset.preview_data[:10]
-            except Exception:
-                bundle.data_preview = dataset.preview_data[:10] if dataset.preview_data else None
+            if loaded_df is not None:
+                bundle.data_preview = loaded_df.head(10).to_dict(orient="records")
+                # Numbers and dates that a stray row turned into text get their type back.
+                _compute_dataframe_analytics(repair_types(loaded_df)[0], bundle, original=loaded_df)
+            elif dataset.preview_data:
+                bundle.data_preview = dataset.preview_data[:10]
 
     # 2. Profiling & Data Quality (stored AnalysisResult uses `.result`)
     if dataset:
-        profiling_res = (
-            db.query(AnalysisResult)
-            .filter(
-                AnalysisResult.dataset_id == dataset.id,
-                AnalysisResult.workspace_id == workspace_id,
-                AnalysisResult.analysis_type == AnalysisType.PROFILING,
-                AnalysisResult.status == AnalysisStatus.COMPLETED,
-            )
-            .order_by(desc(AnalysisResult.created_at))
-            .first()
-        )
+        profiling_res = latest_analysis(db, workspace_id, dataset.id, ver, AnalysisType.PROFILING)
         if profiling_res and profiling_res.result:
             bundle.profiling = profiling_res.result
             lineage["analysis_run_ids"].append(str(profiling_res.id))
 
-        quality_res = (
-            db.query(AnalysisResult)
-            .filter(
-                AnalysisResult.dataset_id == dataset.id,
-                AnalysisResult.workspace_id == workspace_id,
-                AnalysisResult.analysis_type == AnalysisType.QUALITY,
-                AnalysisResult.status == AnalysisStatus.COMPLETED,
-            )
-            .order_by(desc(AnalysisResult.created_at))
-            .first()
-        )
+        quality_res = latest_analysis(db, workspace_id, dataset.id, ver, AnalysisType.QUALITY)
         if quality_res and quality_res.result:
-            q_res = quality_res.result
-            total_c = q_res.get("total_checks") or 0
-            passed_c = q_res.get("passed") or 0
-            validity = round((passed_c / total_c) * 100.0, 1) if total_c > 0 else 100.0
-            bundle.quality = {
-                **(bundle.quality or {}),
-                **q_res,
-                "validity_score": q_res.get("validity_score", validity),
-            }
+            # Scores computed from the data above win over anything stored under the same name.
+            bundle.quality = {**quality_res.result, **(bundle.quality or {})}
             lineage["analysis_run_ids"].append(str(quality_res.id))
 
         # 3. EDA & Statistical Analysis
-        eda_res = (
-            db.query(AnalysisResult)
-            .filter(
-                AnalysisResult.dataset_id == dataset.id,
-                AnalysisResult.workspace_id == workspace_id,
-                AnalysisResult.analysis_type == AnalysisType.EDA,
-                AnalysisResult.status == AnalysisStatus.COMPLETED,
-            )
-            .order_by(desc(AnalysisResult.created_at))
-            .first()
-        )
+        eda_res = latest_analysis(db, workspace_id, dataset.id, ver, AnalysisType.EDA)
         if eda_res and eda_res.result:
             bundle.eda = eda_res.result
             lineage["analysis_run_ids"].append(str(eda_res.id))
 
-        stats_res = (
-            db.query(AnalysisResult)
-            .filter(
-                AnalysisResult.dataset_id == dataset.id,
-                AnalysisResult.workspace_id == workspace_id,
-                AnalysisResult.analysis_type == AnalysisType.STATISTICAL,
-                AnalysisResult.status == AnalysisStatus.COMPLETED,
-            )
-            .order_by(desc(AnalysisResult.created_at))
-            .first()
-        )
+        stats_res = latest_analysis(db, workspace_id, dataset.id, ver, AnalysisType.STATISTICAL)
         if stats_res and stats_res.result:
             bundle.statistics = stats_res.result
             lineage["analysis_run_ids"].append(str(stats_res.id))
 
+    run_dataset_id = dataset.id if dataset else None
+
     # 4. Machine Learning
-    ml_query = db.query(ModelTrainingRun).filter(
-        ModelTrainingRun.workspace_id == workspace_id,
-        ModelTrainingRun.status == TrainingRunStatus.COMPLETED,
-    )
-    if dataset:
-        ml_query = ml_query.filter(ModelTrainingRun.dataset_id == dataset.id)
-    latest_ml_run = ml_query.order_by(desc(ModelTrainingRun.created_at)).first()
-
+    latest_ml_run = latest_training_run(db, workspace_id, run_dataset_id, ver)
     if latest_ml_run:
-        models = (
-            db.query(TrainedModel)
-            .filter(TrainedModel.training_run_id == latest_ml_run.id)
-            .order_by(desc(TrainedModel.primary_metric_value))
-            .all()
-        )
-        winning_model = models[0] if models else None
-        winning_eval = None
-        if winning_model:
-            winning_eval = (
-                db.query(ModelEvaluation)
-                .filter(ModelEvaluation.trained_model_id == winning_model.id)
-                .first()
-            )
-
+        models = ranked_models(db, latest_ml_run)
+        best = models[0] if models else None
+        evaluation = model_evaluation(db, best) if best else None
         bundle.ml_summary = {
             "run_id": str(latest_ml_run.id),
             "task_type": latest_ml_run.task_type,
             "target_column": latest_ml_run.target_column,
-            "feature_columns": latest_ml_run.feature_columns,
-            "primary_metric": latest_ml_run.primary_metric,
+            "feature_columns": [
+                item["feature"] for item in ((best.feature_importance if best else None) or [])
+            ],
+            "primary_metric": (best.validation_metrics or {}).get("metric") if best else None,
             "models_evaluated_count": len(models),
             "best_model": {
-                "id": str(winning_model.id) if winning_model else None,
-                "algorithm": winning_model.algorithm if winning_model else "N/A",
-                "primary_metric_value": winning_model.primary_metric_value if winning_model else None,
-                "hyperparameters": winning_model.hyperparameters if winning_model else {},
-                "feature_importances": winning_model.feature_importances if winning_model else {},
-            } if winning_model else None,
+                "id": str(best.id),
+                "algorithm": best.algorithm,
+                "primary_metric_value": cv_score(best),
+                "hyperparameters": best.selected_parameters or {},
+                "feature_importances": {
+                    item["feature"]: item["importance"] for item in (best.feature_importance or [])
+                },
+            } if best else None,
             "leaderboard": [
                 {
                     "algorithm": m.algorithm,
-                    "primary_metric_value": m.primary_metric_value,
-                    "training_time_seconds": m.training_time_seconds,
+                    "primary_metric_value": cv_score(m),
+                    "training_time_seconds": m.training_duration_seconds,
                 }
                 for m in models
             ],
-            "evaluation_metrics": winning_eval.metrics if winning_eval else {},
+            "evaluation_metrics": (evaluation.metrics if evaluation else (best.test_metrics if best else None)) or {},
         }
         lineage["ml_model_ids"] = [str(m.id) for m in models]
 
     # 5. Anomaly Detection
-    anomaly_query = db.query(AnomalyDetectionRun).filter(
-        AnomalyDetectionRun.workspace_id == workspace_id,
-        AnomalyDetectionRun.status == AnomalyRunStatus.COMPLETED,
-    )
-    if dataset:
-        anomaly_query = anomaly_query.filter(AnomalyDetectionRun.dataset_id == dataset.id)
-    latest_anomaly = anomaly_query.order_by(desc(AnomalyDetectionRun.created_at)).first()
-
+    latest_anomaly = latest_anomaly_run(db, workspace_id, run_dataset_id, ver)
     if latest_anomaly:
         top_records = (
             db.query(AnomalyResultRecord)
-            .filter(AnomalyResultRecord.anomaly_run_id == latest_anomaly.id)
+            .filter(AnomalyResultRecord.run_id == latest_anomaly.id)
             .order_by(desc(AnomalyResultRecord.anomaly_score))
             .limit(10)
             .all()
@@ -493,40 +455,34 @@ def collect_report_data(
         bundle.anomaly_summary = {
             "run_id": str(latest_anomaly.id),
             "algorithm": latest_anomaly.algorithm,
-            "feature_columns": latest_anomaly.feature_columns,
+            "feature_columns": latest_anomaly.selected_features,
             "total_observations": latest_anomaly.total_observations,
             "anomaly_count": latest_anomaly.anomaly_count,
             "anomaly_percentage": latest_anomaly.anomaly_percentage,
-            "severity_distribution": latest_anomaly.severity_distribution,
+            "severity_distribution": (latest_anomaly.summary or {}).get("severity_counts") or {},
             "top_anomalies": [
                 {
-                    "row_index": r.row_index,
-                    "score": r.anomaly_score,
-                    "severity": r.severity,
-                    "details": r.flagged_reasons,
+                    "row_index": record.record_index,
+                    "score": record.anomaly_score,
+                    "severity": record.severity,
+                    "details": describe_contributions(record.feature_contributions),
                 }
-                for r in top_records
+                for record in top_records
             ],
         }
         lineage["anomaly_run_ids"] = [str(latest_anomaly.id)]
 
-    # 6. Forecasting
-    forecast_query = db.query(ForecastRun).filter(
-        ForecastRun.workspace_id == workspace_id,
-        ForecastRun.status == ForecastRunStatus.COMPLETED,
-    )
-    if dataset:
-        forecast_query = forecast_query.filter(ForecastRun.dataset_id == dataset.id)
-    latest_forecast = forecast_query.order_by(desc(ForecastRun.created_at)).first()
-
+    # 6. Forecasting: the last observed values followed by every forecast point
+    latest_forecast = latest_forecast_run(db, workspace_id, run_dataset_id, ver)
     if latest_forecast:
-        forecast_points = (
+        points = (
             db.query(ForecastResultRecord)
-            .filter(ForecastResultRecord.forecast_run_id == latest_forecast.id)
+            .filter(ForecastResultRecord.run_id == latest_forecast.id)
             .order_by(ForecastResultRecord.timestamp.asc())
-            .limit(30)
             .all()
         )
+        observed = [p for p in points if p.point_type == "historical"][-30:]
+        forecast = [p for p in points if p.point_type != "historical"]
         bundle.forecast_summary = {
             "run_id": str(latest_forecast.id),
             "algorithm": latest_forecast.algorithm,
@@ -539,11 +495,12 @@ def collect_report_data(
                 {
                     "timestamp": p.timestamp.isoformat() if p.timestamp else None,
                     "point_type": p.point_type,
-                    "forecast_value": p.forecast_value,
+                    "actual_value": p.actual_value,
+                    "forecast_value": p.predicted_value,
                     "lower_bound": p.lower_bound,
                     "upper_bound": p.upper_bound,
                 }
-                for p in forecast_points
+                for p in observed + forecast
             ],
         }
         lineage["forecast_run_ids"] = [str(latest_forecast.id)]
@@ -552,7 +509,11 @@ def collect_report_data(
     if include_ai_insights and dataset:
         insights = (
             db.query(AIInsight)
-            .filter(AIInsight.workspace_id == workspace_id, AIInsight.dataset_id == dataset.id)
+            .filter(
+                AIInsight.workspace_id == workspace_id,
+                AIInsight.dataset_id == dataset.id,
+                AIInsight.dataset_version == ver,
+            )
             .order_by(desc(AIInsight.created_at))
             .limit(12)
             .all()
@@ -580,6 +541,7 @@ def collect_report_data(
             .filter(
                 AIExecutiveSummary.workspace_id == workspace_id,
                 AIExecutiveSummary.dataset_id == dataset.id,
+                AIExecutiveSummary.dataset_version == ver,
                 AIExecutiveSummary.summary_type == summary_type,
             )
             .order_by(desc(AIExecutiveSummary.created_at))

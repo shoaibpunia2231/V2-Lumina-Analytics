@@ -7,6 +7,7 @@ holdout test evaluation, artifact persistence, and database tracking.
 """
 import asyncio
 import io
+import os
 import time
 import uuid
 from datetime import datetime
@@ -20,6 +21,7 @@ from sklearn.pipeline import Pipeline
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.errors import public_error
 from app.core.logging import logger
 from app.db.base import utc_now
 from app.db.models.dataset import Dataset, DatasetStatus
@@ -51,13 +53,20 @@ from app.services.profiling_service import _get_silver_parquet_path, _load_dataf
 from app.services.storage import get_storage_service
 
 
-def _get_scoring_metric(task_type: str, user_metric: Optional[str] = None) -> str:
+def _get_scoring_metric(task_type: str, user_metric: Optional[str] = None, n_classes: int = 2) -> str:
     """Resolves standard scikit-learn scoring string for model evaluation."""
     if task_type == TaskType.CLASSIFICATION:
         if user_metric and user_metric.lower() in ("accuracy", "f1_macro", "f1_weighted", "roc_auc"):
-            return user_metric.lower()
+            metric = user_metric.lower()
+            return "roc_auc_ovr" if metric == "roc_auc" and n_classes > 2 else metric
         return "accuracy"
     else:
+        short_names = {
+            "rmse": "neg_root_mean_squared_error",
+            "mse": "neg_mean_squared_error",
+            "mae": "neg_mean_absolute_error",
+        }
+        user_metric = short_names.get((user_metric or "").lower(), user_metric)
         if user_metric and user_metric.lower() in ("r2", "neg_mean_squared_error", "neg_root_mean_squared_error", "neg_mean_absolute_error"):
             return user_metric.lower()
         return "r2"
@@ -139,7 +148,7 @@ def execute_automl_training(
         categorical_cols = [c for c in features if c not in numeric_cols]
 
         task_type = val_res["resolved_task_type"]
-        scoring_metric = _get_scoring_metric(task_type, user_metric)
+        scoring_metric = _get_scoring_metric(task_type, user_metric, int(y.nunique()))
 
         # 5. Data Splitting (zero test-set leakage)
         stratify_y = None
@@ -193,18 +202,23 @@ def execute_automl_training(
 
             # Cross-validation
             try:
-                cv_res = cross_validate(
-                    pipeline,
-                    X_train,
-                    y_train,
-                    cv=cv_splitter,
-                    scoring=scoring_metric,
-                    return_train_score=False,
-                    n_jobs=1,
-                )
+                # Folds are independent, so running them side by side gives the same scores. Threads
+                # share the data; half of the processors stay free for other requests.
+                with joblib.parallel_backend("threading"):
+                    cv_res = cross_validate(
+                        pipeline,
+                        X_train,
+                        y_train,
+                        cv=cv_splitter,
+                        scoring=scoring_metric,
+                        return_train_score=False,
+                        n_jobs=min(cv_folds, max(1, (os.cpu_count() or 1) // 2)),
+                    )
                 test_scores = cv_res["test_score"]
                 mean_cv = float(np.mean(test_scores))
                 std_cv = float(np.std(test_scores))
+                if not np.isfinite(mean_cv):
+                    raise ValueError("At least one cross-validation fold produced no score.")
                 cv_metrics = {
                     "metric": scoring_metric,
                     "mean_score": round(mean_cv, 4),
@@ -215,11 +229,11 @@ def execute_automl_training(
                 logger.warning("CV failed for %s: %s", algo_key, cv_err)
                 cv_metrics = {
                     "metric": scoring_metric,
-                    "mean_score": 0.0,
-                    "std_score": 0.0,
-                    "error": str(cv_err),
+                    "mean_score": None,
+                    "std_score": None,
+                    "error": public_error(cv_err),
                 }
-                mean_cv = -999.0
+                mean_cv = None
 
             # Optional bounded hyperparameter tuning
             best_params = {}
@@ -235,8 +249,19 @@ def execute_automl_training(
                     grid.fit(X_train, y_train)
                     pipeline = grid.best_estimator_
                     best_params = {str(k): str(v) for k, v in grid.best_params_.items()}
+                    # Rank the tuned model by its own cross-validation result.
+                    if np.isfinite(grid.best_score_):
+                        mean_cv = float(grid.best_score_)
+                        cv_metrics = {
+                            "metric": scoring_metric,
+                            "mean_score": round(mean_cv, 4),
+                            "std_score": round(float(grid.cv_results_["std_test_score"][grid.best_index_]), 4),
+                            "folds": 3,
+                            "tuned": True,
+                        }
                 except Exception as tune_err:
                     logger.warning("Tuning failed for %s: %s", algo_key, tune_err)
+                    pipeline.fit(X_train, y_train)
             else:
                 # Fit pipeline on full training split
                 pipeline.fit(X_train, y_train)
@@ -321,8 +346,10 @@ def execute_automl_training(
         if not candidate_results:
             raise MLValidationError("All candidate algorithm training attempts failed.")
 
-        # Sort by CV score descending
-        candidate_results.sort(key=lambda x: x["cv_score"], reverse=True)
+        # Sort by CV score descending. Models without a valid score come last and cannot be recommended.
+        candidate_results.sort(key=lambda x: (x["cv_score"] is not None, x["cv_score"] or 0.0), reverse=True)
+        if candidate_results[0]["cv_score"] is None:
+            raise MLValidationError("Cross-validation failed for every candidate algorithm.")
         recommended_model_id = candidate_results[0]["model_id"]
 
         # 9. Persist Models and Evaluation Records
@@ -403,7 +430,7 @@ def execute_automl_training(
                 title=f"AutoML Training Complete ({candidate_results[0]['algorithm']})",
                 message=f"Trained {len(candidate_results)} models targeting '{target_col}'.",
                 severity=NotificationSeverity.SUCCESS,
-                link_url="/dashboard/ml",
+                link_url="/dashboard/machine-learning",
                 metadata={"training_run_id": str(training_run.id), "dataset_id": str(dataset.id)},
             )
         except Exception:
@@ -416,7 +443,7 @@ def execute_automl_training(
         logger.error("AutoML training failed for run %s: %s", training_run.id, exc, exc_info=True)
         training_run.status = TrainingRunStatus.FAILED
         training_run.completed_at = utc_now()
-        training_run.error_summary = str(exc)
+        training_run.error_summary = public_error(exc)
         db.commit()
 
         log_audit_event(
@@ -426,7 +453,7 @@ def execute_automl_training(
             action="ml.train.failed",
             resource_type="ml_training_run",
             resource_id=str(training_run.id),
-            metadata={"error": str(exc)},
+            metadata={"error": public_error(exc)},
         )
         try:
             from app.db.models.notification import NotificationSeverity, NotificationType
@@ -440,7 +467,7 @@ def execute_automl_training(
                 title="AutoML Training Failed",
                 message=f"Model training encountered an error ({type(exc).__name__}).",
                 severity=NotificationSeverity.ERROR,
-                link_url="/dashboard/ml",
+                link_url="/dashboard/machine-learning",
                 send_email=True,
                 email_template="job_failed",
                 email_context={"job_type": "AutoML Training", "title": "Model Training Run", "message": f"Training failed ({type(exc).__name__})."},

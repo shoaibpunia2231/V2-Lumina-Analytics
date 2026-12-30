@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.core.errors import public_error
 from app.api.deps import get_current_user, get_db
 from app.core.logging import logger
 from app.core.permissions import WorkspaceCapability, check_workspace_permission
@@ -253,7 +254,7 @@ def start_forecasting_run(
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Forecasting execution failed: {str(exc)}",
+                detail=f"Forecasting execution failed: {public_error(exc)}",
             )
 
     return run

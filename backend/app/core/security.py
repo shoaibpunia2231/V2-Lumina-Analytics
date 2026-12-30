@@ -1,47 +1,59 @@
 import hashlib
 import hmac
 import secrets
+
 import bcrypt
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
 
-# Fix incompatibility between passlib and bcrypt >= 4.0.0:
-# 1. bcrypt >= 4.0.0 removed __about__.__version__ which passlib checks
-if not hasattr(bcrypt, "__about__"):
-    class _About:
-        __version__ = getattr(bcrypt, "__version__", "4.0.0")
-    bcrypt.__about__ = _About()
+# Argon2id at OWASP's 19 MiB profile (one extra pass): keeps concurrent sign-ins memory-safe.
+_hasher = PasswordHasher(time_cost=3, memory_cost=19456, parallelism=1)
 
-# 2. bcrypt >= 4.0.0 raises ValueError on passwords > 72 bytes instead of truncating
-_orig_hashpw = bcrypt.hashpw
-def _safe_hashpw(password, salt):
-    if isinstance(password, str):
-        password = password.encode("utf-8")
-    if len(password) > 72:
-        password = password[:72]
-    return _orig_hashpw(password, salt)
-bcrypt.hashpw = _safe_hashpw
-
-from passlib.context import CryptContext
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a plain password against a bcrypt hash."""
-    return pwd_context.verify(plain_password[:72], hashed_password)
+# Verified against when an account does not exist, so that unknown and known
+# emails cost the same time at sign-in.
+_DUMMY_HASH = _hasher.hash(secrets.token_urlsafe(32))
 
 
 def get_password_hash(password: str) -> str:
-    """Generate bcrypt hash for a password (safe up to 72 bytes for bcrypt)."""
-    return pwd_context.hash(password[:72])
+    """Hash a password with Argon2id (salted, no length truncation)."""
+    return _hasher.hash(password)
+
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """Verify a password against an Argon2id hash or a legacy bcrypt hash."""
+    if hashed_password.startswith("$argon2"):
+        try:
+            return _hasher.verify(hashed_password, plain_password)
+        except (VerificationError, InvalidHashError):
+            return False
+    if hashed_password.startswith(("$2a$", "$2b$", "$2y$")):
+        # Accounts created before the Argon2id migration: bcrypt only used 72 bytes.
+        try:
+            return bcrypt.checkpw(plain_password[:72].encode("utf-8")[:72], hashed_password.encode("ascii"))
+        except ValueError:
+            return False
+    return False
+
+
+def password_needs_rehash(hashed_password: str) -> bool:
+    """True for legacy bcrypt hashes and for Argon2id hashes with outdated parameters."""
+    if not hashed_password.startswith("$argon2id$"):
+        return True
+    return _hasher.check_needs_rehash(hashed_password)
+
+
+def run_dummy_password_check(plain_password: str) -> None:
+    """Spend the same work as a real verification (prevents account enumeration by timing)."""
+    verify_password(plain_password, _DUMMY_HASH)
 
 
 def generate_session_token() -> str:
-    """Generate a high-entropy cryptographically random session token (32 bytes urlsafe = 43 chars)."""
+    """Generate a high-entropy cryptographically random token (32 bytes urlsafe = 43 chars)."""
     return secrets.token_urlsafe(32)
 
 
 def hash_session_token(token: str) -> str:
-    """Hash the session token using SHA-256 for persistent database storage."""
+    """Hash a random token using SHA-256 for persistent database storage."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
@@ -54,4 +66,6 @@ def verify_csrf_token(token_from_header: str, token_from_cookie: str) -> bool:
     """Constant-time comparison for CSRF tokens."""
     if not token_from_header or not token_from_cookie:
         return False
-    return hmac.compare_digest(token_from_header.strip(), token_from_cookie.strip())
+    return hmac.compare_digest(
+        token_from_header.strip().encode("utf-8"), token_from_cookie.strip().encode("utf-8")
+    )

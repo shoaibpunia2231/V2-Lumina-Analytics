@@ -4,7 +4,7 @@ Phase 10: Reports, Exports, and Scheduled Reporting Pydantic Schemas.
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.models.report import (
     ReportFormat,
@@ -24,6 +24,11 @@ class ReportSectionConfig(BaseModel):
 
 
 class ReportConfiguration(BaseModel):
+    report_types: List[str] = Field(
+        default_factory=list,
+        max_length=len(ReportType.ALL_TYPES),
+        description="Types combined in this report; the default sections cover all of them",
+    )
     sections: List[ReportSectionConfig] = Field(
         default_factory=list,
         description="List of report sections and their configurations",
@@ -34,6 +39,14 @@ class ReportConfiguration(BaseModel):
     summary_type: str = Field("executive", description="AI summary audience style: executive, technical, business, beginner")
     theme: str = Field("default", description="Styling theme (default, corporate, minimal)")
     custom_branding: Optional[Dict[str, Any]] = Field(None, description="Custom company logo or brand text")
+
+    @field_validator("report_types")
+    @classmethod
+    def known_types(cls, value: List[str]) -> List[str]:
+        unknown = [v for v in value if v not in ReportType.ALL_TYPES]
+        if unknown:
+            raise ValueError(f"Unknown report type: {', '.join(unknown)}")
+        return list(dict.fromkeys(value))
 
 
 class ReportCreateRequest(BaseModel):

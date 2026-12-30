@@ -6,7 +6,9 @@ streaming downloads, viewing version history, managing automation schedules,
 and exporting raw/curated analytical datasets.
 """
 import io
+import tempfile
 import uuid
+import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import (
     APIRouter,
@@ -19,7 +21,10 @@ from fastapi import (
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
+from starlette.background import BackgroundTask
 
+from app.core.downloads import attachment_headers
+from app.core.errors import public_error
 from app.api.deps import get_current_user, get_db
 from app.core.config import settings
 from app.core.permissions import (
@@ -139,6 +144,51 @@ def list_reports_endpoint(
     return ReportListResponse(items=items, total=total, page=page, page_size=page_size)
 
 
+@router.get("/workspaces/{workspace_id}/reports/archive")
+def download_reports_archive_endpoint(
+    workspace_id: uuid.UUID,
+    ids: List[uuid.UUID] = Query(..., min_length=1, max_length=50),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Several finished reports in one ZIP file."""
+    _verify_workspace_access(workspace_id, current_user, db, WorkspaceCapability.REPORT_VIEW)
+    storage = get_storage_service()
+    reports = []
+    for report_id in dict.fromkeys(ids):
+        report = get_report(db, workspace_id, report_id)
+        if not report:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
+        if report.status != ReportStatus.COMPLETED or not report.artifact_location:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"'{report.title}' is not finished yet.")
+        if not storage.exists(report.artifact_location):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"The file of '{report.title}' is missing. Generate it again.")
+        reports.append(report)
+
+    # Large archives move to a temporary file, which is deleted when it is closed.
+    archive = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
+    used = set()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for report in reports:
+            title = "".join(c if c.isalnum() or c in "-_" else "_" for c in report.title).strip("_")[:100] or "report"
+            stem, number = f"{title}-v{report.current_version}", 1
+            name = f"{stem}.{report.artifact_format or 'pdf'}"
+            while name.lower() in used:
+                number += 1
+                name = f"{stem}_{number}.{report.artifact_format or 'pdf'}"
+            used.add(name.lower())
+            with bundle.open(name, "w") as target:
+                for chunk in storage.read_stream(report.artifact_location):
+                    target.write(chunk)
+    archive.seek(0)
+    return StreamingResponse(
+        iter(lambda: archive.read(64 * 1024), b""),
+        media_type="application/zip",
+        headers=attachment_headers("lumina-reports.zip"),
+        background=BackgroundTask(archive.close),
+    )
+
+
 @router.get("/workspaces/{workspace_id}/reports/{report_id}", response_model=ReportResponse)
 def get_report_endpoint(
     workspace_id: uuid.UUID,
@@ -172,7 +222,7 @@ def update_report_endpoint(
         updated = update_report(db, report, payload)
         return updated
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
 
 
 @router.delete("/workspaces/{workspace_id}/reports/{report_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -210,7 +260,7 @@ def generate_report_endpoint(
     fmt = payload.output_format if payload else None
     try:
         queued_report = queue_report_generation(db, report, output_format=fmt)
-        background_tasks.add_task(execute_report_generation_async, queued_report.id, db)
+        background_tasks.add_task(execute_report_generation_async, queued_report.id, None, db.get_bind())
         return ReportStatusResponse(
             id=queued_report.id,
             status=queued_report.status,
@@ -222,7 +272,7 @@ def generate_report_endpoint(
             error_message=queued_report.error_message,
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
 
 
 @router.get("/workspaces/{workspace_id}/reports/{report_id}/status", response_model=ReportStatusResponse)
@@ -300,7 +350,7 @@ def download_report_endpoint(
     return StreamingResponse(
         storage.read_stream(report.artifact_location),
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=attachment_headers(filename),
     )
 
 
@@ -364,7 +414,7 @@ def download_report_version_endpoint(
     return StreamingResponse(
         storage.read_stream(ver.artifact_location),
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=attachment_headers(filename),
     )
 
 
@@ -458,7 +508,7 @@ def trigger_schedule_endpoint(
 
     try:
         report = trigger_scheduled_report(db, sched)
-        background_tasks.add_task(execute_report_generation_async, report.id, db)
+        background_tasks.add_task(execute_report_generation_async, report.id, None, db.get_bind())
         return ReportStatusResponse(
             id=report.id,
             status=report.status,
@@ -470,7 +520,7 @@ def trigger_schedule_endpoint(
             error_message=report.error_message,
         )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
 
 
 # -----------------------------------------------------------------------------
@@ -487,7 +537,9 @@ def export_dataset_csv_endpoint(
 ):
     """Exports raw or column-selected dataset to downloadable CSV."""
     _verify_workspace_access(workspace_id, current_user, db, WorkspaceCapability.DATASET_EXPORT)
-    ds = db.query(Dataset).filter(Dataset.id == dataset_id, Dataset.workspace_id == workspace_id).first()
+    ds = db.query(Dataset).filter(
+        Dataset.id == dataset_id, Dataset.workspace_id == workspace_id, Dataset.is_deleted.is_(False)
+    ).first()
     if not ds:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset not found.")
 
@@ -499,10 +551,10 @@ def export_dataset_csv_endpoint(
         return Response(
             content=csv_bytes,
             media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers=attachment_headers(filename),
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=public_error(e))
 
 
 @router.post("/workspaces/{workspace_id}/anomaly/runs/{run_id}/export")
@@ -524,7 +576,7 @@ def export_anomaly_run_csv_endpoint(
     return Response(
         content=csv_bytes,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=attachment_headers(filename),
     )
 
 
@@ -547,7 +599,7 @@ def export_forecast_run_csv_endpoint(
     return Response(
         content=csv_bytes,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=attachment_headers(filename),
     )
 
 
@@ -570,5 +622,5 @@ def export_ml_run_csv_endpoint(
     return Response(
         content=csv_bytes,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=attachment_headers(filename),
     )

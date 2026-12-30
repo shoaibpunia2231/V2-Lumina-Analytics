@@ -16,6 +16,7 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.errors import public_error
 from app.core.logging import logger
 from app.db.base import utc_now
 from app.db.models.anomaly import (
@@ -144,7 +145,7 @@ def _compute_summary_metrics(
 
                 # Group by appropriate period (e.g. daily or monthly)
                 date_range_days = (temp_df["timestamp"].max() - temp_df["timestamp"].min()).days
-                freq = "D" if date_range_days <= 180 else "M"
+                freq = "D" if date_range_days <= 180 else "ME"
                 grouped = temp_df.set_index("timestamp").resample(freq).agg(
                     total_count=("is_anomaly", "count"),
                     anomaly_count=("is_anomaly", "sum"),
@@ -352,7 +353,7 @@ def execute_anomaly_detection(
         logger.error("Anomaly detection failed for run %s: %s", run.id, exc, exc_info=True)
         run.status = AnomalyRunStatus.FAILED
         run.completed_at = utc_now()
-        run.error_summary = str(exc)
+        run.error_summary = public_error(exc)
         db.commit()
 
         log_audit_event(
@@ -362,7 +363,7 @@ def execute_anomaly_detection(
             action="anomaly.detection.failed",
             resource_type="anomaly_detection_run",
             resource_id=str(run.id),
-            metadata={"error": str(exc)},
+            metadata={"error": public_error(exc)},
         )
         raise exc
 

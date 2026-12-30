@@ -28,7 +28,8 @@ target_metadata = Base.metadata
 # Override sqlalchemy.url with application settings if default template url is present
 current_url = config.get_main_option("sqlalchemy.url")
 if not current_url or "lumina_user" in current_url:
-    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+    # configparser reads "%" as interpolation, and encoded passwords contain it.
+    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

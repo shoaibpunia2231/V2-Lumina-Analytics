@@ -30,28 +30,12 @@ export async function GET() {
     backendStatus = "unreachable";
   }
 
-  const memory = process.memoryUsage();
-
+  // Public endpoint: only what a load balancer needs, no addresses, versions or memory figures.
   const healthData = {
     status: "healthy",
     timestamp: new Date().toISOString(),
-    version: ENV.APP_VERSION,
-    environment: ENV.NODE_ENV,
-    uptimeSeconds: Math.floor(process.uptime()),
     responseTimeMs: Date.now() - startTime,
-    memory: {
-      rssMb: Math.round(memory.rss / (1024 * 1024)),
-      heapUsedMb: Math.round(memory.heapUsed / (1024 * 1024)),
-      heapTotalMb: Math.round(memory.heapTotal / (1024 * 1024)),
-    },
-    backend: {
-      targetUrl: ENV.API_BASE_URL,
-      status: backendStatus,
-      latencyMs: backendLatencyMs,
-      note: backendStatus === "connected" 
-        ? "FastAPI analytics core online" 
-        : "FastAPI server unreachable (running in offline resilient mode)",
-    },
+    backend: { status: backendStatus, latencyMs: backendLatencyMs },
   };
 
   return NextResponse.json(healthData, {

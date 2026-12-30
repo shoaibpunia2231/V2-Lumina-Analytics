@@ -15,9 +15,11 @@ Profiling safeguards:
 import math
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -28,6 +30,7 @@ from app.core.logging import logger
 from app.db.models.analysis import AnalysisResult, AnalysisStatus, AnalysisType
 from app.db.models.dataset import Dataset, DatasetStatus
 from app.db.models.lakehouse import LakehouseArtifact, LakehouseLayer
+from app.services.dtypes import is_text
 from app.services.storage import get_storage_service, BaseStorageService
 
 
@@ -57,6 +60,29 @@ def _safe_int(val: Any) -> Optional[int]:
         return None
 
 
+# While a workflow runs, its cleaned copy of one dataset replaces the stored Parquet file
+# for every analysis started in the same context: (dataset id, path).
+_analysis_source: ContextVar[Optional[Tuple[uuid.UUID, Path]]] = ContextVar("analysis_source", default=None)
+
+
+@contextmanager
+def analysis_source(dataset_id: uuid.UUID, path: Path) -> Iterator[None]:
+    token = _analysis_source.set((dataset_id, path))
+    try:
+        yield
+    finally:
+        _analysis_source.reset(token)
+
+
+def get_analysis_artifact(dataset: Dataset) -> Optional[LakehouseArtifact]:
+    """The Parquet artifact analyses read: Silver, or Gold for ETL output datasets."""
+    for layer in (LakehouseLayer.SILVER, LakehouseLayer.GOLD):
+        for artifact in dataset.artifacts:
+            if artifact.layer == layer and artifact.format == "parquet":
+                return artifact
+    return None
+
+
 def _get_silver_parquet_path(
     dataset: Dataset,
     storage: Optional[BaseStorageService] = None,
@@ -65,17 +91,16 @@ def _get_silver_parquet_path(
     Finds the Silver Parquet artifact for a dataset and returns its local path.
     Reuses the Phase 3 storage abstraction.
     """
-    storage = storage or get_storage_service()
-    silver_artifact = None
-    for artifact in dataset.artifacts:
-        if artifact.layer == LakehouseLayer.SILVER and artifact.format == "parquet":
-            silver_artifact = artifact
-            break
+    override = _analysis_source.get()
+    if override and override[0] == dataset.id:
+        return override[1] if override[1].is_file() else None
 
-    if not silver_artifact:
+    storage = storage or get_storage_service()
+    artifact = get_analysis_artifact(dataset)
+    if not artifact:
         return None
 
-    local_path = storage.get_local_path(silver_artifact.storage_key)
+    local_path = storage.get_local_path(artifact.storage_key)
     if not local_path.is_file():
         return None
 
@@ -147,7 +172,7 @@ def _classify_column_type(series: pd.Series) -> str:
         # Try datetime conversion (on a sample to avoid slowness)
         sample = non_null.head(100)
         try:
-            dt_converted = pd.to_datetime(sample, errors="coerce", infer_datetime_format=True)
+            dt_converted = pd.to_datetime(sample, errors="coerce")
             dt_ratio = dt_converted.notna().sum() / len(sample) if len(sample) > 0 else 0
             if dt_ratio > 0.8:
                 return "datetime"
@@ -307,7 +332,7 @@ def _profile_boolean_column(series: pd.Series) -> Dict[str, Any]:
     result: Dict[str, Any] = {}
 
     # Handle string booleans
-    if series.dtype == object:
+    if is_text(series):
         mapped = series.dropna().astype(str).str.lower().map({
             "true": True, "false": False,
             "1": True, "0": False,

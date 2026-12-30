@@ -210,25 +210,6 @@ function ExplorationContent() {
     URL.revokeObjectURL(url);
   };
 
-  if (!loading && datasets.length === 0) {
-    return (
-      <div className="space-y-6">
-        <PageHeader
-          title="Exploratory Data Analysis"
-          description="Inspect distributions, summary statistics, correlations, and bivariate relationships."
-          breadcrumbs={[{ label: "EDA" }]}
-        />
-        <EmptyState
-          icon={<BarChart3 className="h-5 w-5" />}
-          title="No datasets yet"
-          description="Upload a dataset to explore feature distributions, correlations, and summary statistics."
-          actionLabel="Upload Dataset"
-          actionHref="/dashboard/datasets"
-        />
-      </div>
-    );
-  }
-
   const bins: Array<{ label: string; count: number; pct: number }> = React.useMemo(() => {
     if (distData?.bins && Array.isArray(distData.bins) && distData.bins.length > 0) {
       const total = distData.bins.reduce((s: number, b: any) => s + (b.count || 0), 0) || 1;
@@ -256,6 +237,25 @@ function ExplorationContent() {
     }
     return [];
   }, [distData]);
+
+  if (!loading && datasets.length === 0) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Exploratory Data Analysis"
+          description="Inspect distributions, summary statistics, correlations, and bivariate relationships."
+          breadcrumbs={[{ label: "EDA" }]}
+        />
+        <EmptyState
+          icon={<BarChart3 className="h-5 w-5" />}
+          title="No datasets yet"
+          description="Upload a dataset to explore feature distributions, correlations, and summary statistics."
+          actionLabel="Upload Dataset"
+          actionHref="/dashboard/datasets"
+        />
+      </div>
+    );
+  }
 
   const columns = currentDataset?.schema || [];
   const corrCols: string[] = corrData?.columns || [];

@@ -2,18 +2,18 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { AuthFormField } from "./auth-form-field";
 import { PasswordInput } from "./password-input";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { authService } from "@/lib/auth/auth-service";
+import { safeNextPath } from "@/lib/auth/safe-redirect";
 import { validateEmail, validatePassword } from "@/lib/auth/auth-schemas";
 import { AlertCircle, Loader2, ArrowRight } from "lucide-react";
 
 export function SignInForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
 
   const [email, setEmail] = React.useState("");
@@ -23,25 +23,6 @@ export function SignInForm() {
   const [errors, setErrors] = React.useState<{ email?: string; password?: string }>({});
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(false);
-
-  // Restore fields if user previously submitted via native GET or has query params
-  React.useEffect(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const urlEmail = params.get("email");
-      const urlPassword = params.get("password");
-      const urlRemember = params.get("remember_me");
-
-      if (urlEmail) setEmail(urlEmail);
-      if (urlPassword) setPassword(urlPassword);
-      if (urlRemember === "on" || urlRemember === "true") setRememberMe(true);
-
-      // Clean sensitive credentials from browser address bar
-      if (urlPassword || urlEmail) {
-        window.history.replaceState({}, document.title, window.location.pathname);
-      }
-    }
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -78,8 +59,8 @@ export function SignInForm() {
       }
 
       // Successful verified authentication: hard navigate to ensure fresh session cookies are loaded
-      window.location.href = "/dashboard";
-    } catch (err: unknown) {
+      window.location.href = safeNextPath(searchParams.get("next"));
+    } catch {
       setServerError("An unexpected error occurred while communicating with the server.");
     } finally {
       setIsLoading(false);
@@ -97,6 +78,12 @@ export function SignInForm() {
           Enter your credentials to access your tenant analytics workspace.
         </p>
       </div>
+
+      {searchParams.get("expired") === "1" && !serverError && (
+        <p role="status" className="rounded-lg border border-[#D97706]/30 bg-[#D97706]/8 p-3 text-xs font-medium text-[#B45309] dark:text-[#FBBF24]">
+          Your session has ended. Please sign in again.
+        </p>
+      )}
 
       {/* Global Server Error Banner */}
       {serverError && (

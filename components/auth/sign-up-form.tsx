@@ -16,7 +16,7 @@ import {
   validatePassword,
   validateFullName,
 } from "@/lib/auth/auth-schemas";
-import { AlertCircle, Loader2, ArrowRight, Mail } from "lucide-react";
+import { AlertCircle, Loader2, ArrowRight, CheckCircle2 } from "lucide-react";
 
 export function SignUpForm() {
   const searchParams = useSearchParams();
@@ -42,33 +42,6 @@ export function SignUpForm() {
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [isSuccess, setIsSuccess] = React.useState(false);
   const [isLoading, setIsLoading] = React.useState(false);
-
-  // Restore fields if user previously submitted via native GET or has query params
-  React.useEffect(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const urlName = params.get("name") || params.get("full_name");
-      const urlEmail = params.get("email");
-      const urlPassword = params.get("new_password") || params.get("password");
-      const urlConfirm = params.get("confirm_password");
-      const urlTerms = params.get("terms");
-
-      if (urlName) setFullName(urlName);
-      if (urlEmail) setEmail(urlEmail);
-      if (urlPassword) setPassword(urlPassword);
-      if (urlConfirm) setConfirmPassword(urlConfirm);
-      if (urlTerms === "on" || urlTerms === "true") setAgreedToTerms(true);
-
-      // Clean sensitive password from URL query string while preserving plan
-      if (urlPassword || urlConfirm || urlEmail) {
-        const planParam = params.get("plan");
-        const cleanUrl = planParam
-          ? `${window.location.pathname}?plan=${encodeURIComponent(planParam)}`
-          : window.location.pathname;
-        window.history.replaceState({}, document.title, cleanUrl);
-      }
-    }
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -123,7 +96,7 @@ export function SignUpForm() {
       }
 
       setIsSuccess(true);
-    } catch (err: unknown) {
+    } catch {
       setServerError("An unexpected error occurred during registration.");
     } finally {
       setIsLoading(false);
@@ -135,31 +108,21 @@ export function SignUpForm() {
     return (
       <div className="space-y-4 text-center animate-in fade-in duration-300">
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
-          <Mail className="h-6 w-6" aria-hidden="true" />
+          <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
         </div>
 
         <div className="space-y-1">
           <h1 className="text-xl font-semibold text-[#111827] dark:text-white tracking-tight">
-            Account Provisioned
+            Account created
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#9CA3AF] leading-relaxed max-w-sm mx-auto">
-            Verification link sent to <strong className="text-[#4F46E5] font-mono">{email}</strong>. Check your inbox to activate your workspace.
+            Your account for <strong className="text-[#4F46E5] font-mono">{email}</strong> is ready and you are signed in. You are the owner of your new workspace.
           </p>
-        </div>
-
-        <div className="rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] p-3 text-[11px] text-[#667085] font-mono space-y-1 text-left dark:border-[#1F2937] dark:bg-[#0B0F19]">
-          <div className="flex justify-between">
-            <span>Workspace Tier:</span>
-            <span className="text-[#4F46E5] font-bold capitalize">{selectedPlan} Plan</span>
-          </div>
-          <div className="flex justify-between">
-            <span>Role Assigned:</span>
-            <span className="text-[#16A34A] font-bold">OWNER (Tenant Isolated)</span>
-          </div>
-          <div className="flex justify-between">
-            <span>Storage:</span>
-            <span className="text-[#111827] dark:text-white">Bronze Bucket Allocated</span>
-          </div>
+          {selectedPlan !== "starter" && (
+            <p className="text-xs text-[#667085] dark:text-[#9CA3AF] max-w-sm mx-auto">
+              Your workspace starts on the Starter plan. You can change to {selectedPlan === "enterprise" ? "Enterprise" : "Professional"} under Usage.
+            </p>
+          )}
         </div>
 
         <div className="pt-2 space-y-2">
@@ -174,11 +137,6 @@ export function SignUpForm() {
             <span>Proceed to Dashboard</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Button>
-          <Link href="/sign-in" className="block">
-            <Button variant="ghost" size="sm" className="w-full h-8 text-xs">
-              Go to Sign In
-            </Button>
-          </Link>
         </div>
       </div>
     );
@@ -199,7 +157,7 @@ export function SignUpForm() {
           )}
         </div>
         <p className="text-xs text-[#667085] dark:text-[#9CA3AF]">
-          Get started with your personal offline-capable data intelligence workspace.
+          Get started with your personal data intelligence workspace.
         </p>
       </div>
 
@@ -291,7 +249,7 @@ export function SignUpForm() {
               id="signup-password"
               name="new_password"
               autoComplete="new-password"
-              placeholder="Min 8 chars"
+              placeholder="At least 12 characters"
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);

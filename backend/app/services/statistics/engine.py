@@ -19,6 +19,7 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.errors import public_error
 from app.core.logging import logger
 from app.db.base import utc_now
 from app.db.models.analysis import AnalysisResult, AnalysisStatus, AnalysisType
@@ -236,7 +237,7 @@ def run_statistical_analysis(
         logger.exception("Statistical analysis failed for dataset %s: %s", dataset.id, exc)
         res_data = {}
         execution_status = AnalysisStatus.FAILED
-        error_msg = str(exc)[:500]
+        error_msg = public_error(exc)
 
     duration = round(time.time() - start_time, 3)
     completed_time = utc_now()
@@ -322,7 +323,7 @@ def launch_statistical_analysis_async(
             record = db.query(AnalysisResult).filter(AnalysisResult.id == analysis_id).first()
             if record:
                 record.status = AnalysisStatus.FAILED
-                record.error_message = f"Background execution crashed: {str(exc)[:400]}"
+                record.error_message = f"Background execution failed: {public_error(exc)}"
                 record.completed_at = utc_now()
                 db.commit()
         except Exception:

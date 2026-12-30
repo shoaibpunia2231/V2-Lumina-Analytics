@@ -1,4 +1,3 @@
-import urllib.parse
 from typing import List, Optional
 import uuid
 
@@ -16,6 +15,7 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.core.downloads import attachment_headers
 from app.api.deps import (
     RequestMetadata,
     WorkspaceContext,
@@ -57,6 +57,7 @@ from app.services.dataset_service import (
     list_workspace_datasets,
     update_dataset_metadata,
 )
+from app.services.latest_results import latest_quality_scores
 from app.services.storage import get_storage_service
 from app.services.workspace_service import get_workspace_and_membership_for_user, get_user_workspaces
 
@@ -123,7 +124,7 @@ def _resolve_dataset_and_verify_access(
     summary="Upload a new dataset to an authorized workspace (alias)",
     include_in_schema=False,
 )
-async def upload_dataset(
+def upload_dataset(
     workspace_id: Optional[uuid.UUID] = Form(None, description="Target workspace ID (defaults to primary user workspace)"),
     file: UploadFile = File(..., description="Tabular data file (CSV, XLSX, JSON, Parquet)"),
     tier: Optional[str] = Form("Bronze", description="Target Medallion tier"),
@@ -226,8 +227,9 @@ def list_datasets(
         size=size,
     )
 
+    scores = latest_quality_scores(db, items)
     return DatasetListResponse(
-        items=[DatasetResponse.model_validate(it) for it in items],
+        items=[DatasetResponse.model_validate(it).model_copy(update={"quality_score": scores.get(it.id)}) for it in items],
         total=total,
         page=page,
         size=size,
@@ -257,7 +259,8 @@ def get_dataset(
         required_capability=WorkspaceCapability.DATASET_VIEW,
         explicit_workspace_id=workspace_id,
     )
-    return DatasetDetailResponse.model_validate(dataset)
+    score = latest_quality_scores(db, [dataset]).get(dataset.id)
+    return DatasetDetailResponse.model_validate(dataset).model_copy(update={"quality_score": score})
 
 
 @router.patch(
@@ -495,14 +498,13 @@ def download_dataset(
     )
     db.commit()
 
-    safe_filename = urllib.parse.quote(dataset.original_filename)
     media_type = dataset.mime_type or "application/octet-stream"
 
     return StreamingResponse(
         storage.read_stream(dataset.storage_key),
         media_type=media_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{safe_filename}"',
+            **attachment_headers(dataset.original_filename),
             "Content-Length": str(dataset.file_size_bytes),
         },
     )

@@ -55,7 +55,8 @@ def db_session():
     """Provides a transactional database session per test, rolled back afterwards."""
     connection = test_engine.connect()
     transaction = connection.begin()
-    session = TestingSessionLocal(bind=connection)
+    # Savepoints let application code commit and roll back as it does in production.
+    session = TestingSessionLocal(bind=connection, join_transaction_mode="create_savepoint")
 
     yield session
 
@@ -70,6 +71,8 @@ def client(db_session):
     TestClient with get_db overridden to use the isolated test database session.
     """
     def override_get_db():
+        # Each real request has its own session, so it must not see cached objects here either.
+        db_session.expire_all()
         try:
             yield db_session
         finally:

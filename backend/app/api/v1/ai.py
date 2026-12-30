@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+from app.core.errors import public_error
 from app.api.deps import get_current_user, get_db
 from app.core.config import settings
 from app.core.logging import logger
@@ -206,7 +207,7 @@ async def ask_dataset_question(
         logger.error("Ask Data execution failed: %s", str(exc), exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to process natural language query: {str(exc)[:200]}",
+            detail=f"Failed to process natural language query: {public_error(exc)}",
         )
 
 

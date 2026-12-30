@@ -11,6 +11,10 @@ import { analyticsApi, type Dataset } from "@/lib/api/analytics-client";
 import { useWorkspace } from "@/lib/workspace/workspace-context";
 import { TrendingUp, Play, RotateCw, FileDown } from "lucide-react";
 
+function formatTimestamp(value: string, frequency: string): string {
+  return frequency === "H" ? value.slice(0, 16).replace("T", " ") : value.slice(0, 10);
+}
+
 function ForecastingContent() {
   const searchParams = useSearchParams();
   const queryDatasetId = searchParams.get("dataset");
@@ -58,6 +62,9 @@ function ForecastingContent() {
   React.useEffect(() => {
     if (!selectedDatasetId) return;
     let active = true;
+    setMetrics(null);
+    setForecastPoints([]);
+    setError(null);
     analyticsApi.getForecastingSchema(selectedDatasetId).then((res) => {
       if (!active) return;
       setApiMeta((prev) => ({ ...prev, isLive: res.isLive }));
@@ -66,18 +73,13 @@ function ForecastingContent() {
         const tgtCols = res.data.recommended_targets || [];
         setAvailableTimestamps(tsCols);
         setAvailableTargets(tgtCols);
-        if (tsCols.length > 0) setTimestampColumn(tsCols[0]);
-        if (tgtCols.length > 0) setTargetColumn(tgtCols[0]);
+        setTimestampColumn(tsCols[0] || "");
+        setTargetColumn(tgtCols[0] || "");
         if (res.data.inferred_frequency) setFrequency(res.data.inferred_frequency);
       } else {
-        const ds = datasets.find((d) => d.id === selectedDatasetId);
-        const cols = ds?.schema?.map((c) => c.name) || [];
-        setAvailableTimestamps(cols);
-        setAvailableTargets(cols);
-        if (cols.length > 0) {
-          setTimestampColumn(cols[0]);
-          setTargetColumn(cols[Math.min(1, cols.length - 1)]);
-        }
+        setAvailableTimestamps([]);
+        setAvailableTargets([]);
+        setError(res.message || "The columns of this dataset could not be loaded.");
       }
     });
     return () => {
@@ -100,13 +102,16 @@ function ForecastingContent() {
         run_async: false,
       });
       setApiMeta({ isLive: runRes.isLive, latencyMs: runRes.latencyMs });
-      if (runRes.data?.id) {
+      if (runRes.data?.status === "failed") {
+        setError(runRes.data.error_summary || "The forecast could not be computed.");
+      } else if (runRes.data?.id) {
         setMetrics(runRes.data.evaluation_metrics?.test || runRes.data.evaluation_metrics?.validation || null);
-        const detail = await analyticsApi.getForecastingResults(runRes.data.id);
+        const detail = await analyticsApi.getForecastingResults(runRes.data.id, "forecast");
+        if (!detail.success) setError(detail.message || "The forecast values could not be loaded.");
         if (detail.data) {
           const pts = Array.isArray(detail.data)
             ? detail.data
-            : (detail.data as any).forecast_points || (detail.data as any).items || (detail.data as any).points || [];
+            : detail.data.results || [];
           setForecastPoints(pts);
         }
       } else {
@@ -241,7 +246,10 @@ function ForecastingContent() {
                   className="w-full rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] px-2.5 py-2 text-xs text-[#111827] dark:border-[#374151] dark:bg-[#0B0F19] dark:text-white"
                 >
                   <option value="random_forest">Random Forest</option>
-                  <option value="ridge">Ridge Regression</option>
+                  <option value="gradient_boosting">Gradient Boosting</option>
+                  <option value="holt_winters">Holt-Winters</option>
+                  <option value="arima">ARIMA</option>
+                  <option value="seasonal_naive">Seasonal Naive</option>
                   <option value="exponential_smoothing">Exponential Smoothing</option>
                 </select>
               </div>
@@ -278,10 +286,10 @@ function ForecastingContent() {
                 {metrics && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     {[
-                      { label: "RMSE", val: metrics.rmse !== undefined ? Number(metrics.rmse).toFixed(2) : "—" },
-                      { label: "MAE", val: metrics.mae !== undefined ? Number(metrics.mae).toFixed(2) : "—" },
-                      { label: "sMAPE", val: metrics.smape !== undefined ? `${Number(metrics.smape).toFixed(2)}%` : "—" },
-                      { label: "R² Score", val: metrics.r2 !== undefined ? Number(metrics.r2).toFixed(3) : "—" },
+                      { label: "RMSE", val: metrics.rmse != null ? Number(metrics.rmse).toFixed(2) : "—" },
+                      { label: "MAE", val: metrics.mae != null ? Number(metrics.mae).toFixed(2) : "—" },
+                      { label: "sMAPE", val: metrics.smape != null ? `${Number(metrics.smape).toFixed(2)}%` : "—" },
+                      { label: "R² Score", val: metrics.r2 != null ? Number(metrics.r2).toFixed(3) : "—" },
                     ].map((m) => (
                       <div
                         key={m.label}
@@ -307,7 +315,7 @@ function ForecastingContent() {
                     <tbody className="divide-y divide-[#E7EAF0] dark:divide-[#1F2937]">
                       {forecastPoints.slice(0, 40).map((pt: any, i: number) => (
                         <tr key={i} className="hover:bg-[#F7F8FC] dark:hover:bg-[#1A2234]">
-                          <td className="px-4 py-2 text-[#111827] dark:text-white">{pt.timestamp}</td>
+                          <td className="px-4 py-2 text-[#111827] dark:text-white">{formatTimestamp(pt.timestamp, frequency)}</td>
                           <td className="px-4 py-2">
                             <span
                               className={`rounded-full px-2 py-0.5 text-[10px] font-sans font-medium ${
@@ -320,10 +328,10 @@ function ForecastingContent() {
                             </span>
                           </td>
                           <td className="px-4 py-2 font-semibold text-[#0EA5A4]">
-                            {Number(pt.predicted_value ?? pt.actual_value ?? 0).toFixed(2)}
+                            {pt.predicted_value == null ? "—" : Number(pt.predicted_value).toFixed(2)}
                           </td>
                           <td className="px-4 py-2 text-[#667085]">
-                            {pt.lower_bound !== undefined && pt.upper_bound !== undefined
+                            {pt.lower_bound != null && pt.upper_bound != null
                               ? `[${Number(pt.lower_bound).toFixed(2)}, ${Number(pt.upper_bound).toFixed(2)}]`
                               : "—"}
                           </td>

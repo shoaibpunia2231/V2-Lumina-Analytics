@@ -3,6 +3,9 @@ export interface ValidationResult {
   errors: Record<string, string>;
 }
 
+/** Same minimum as the backend, which also rejects common passwords. */
+export const PASSWORD_MIN_LENGTH = 12;
+
 export const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 
 export function validateEmail(email: string): string | null {
@@ -21,14 +24,8 @@ export function validatePassword(password: string, isSignUp: boolean = false): s
     return "Password is required.";
   }
   if (isSignUp) {
-    if (password.length < 8) {
-      return "Password must be at least 8 characters.";
-    }
-    if (!/\d/.test(password)) {
-      return "Password must contain at least one number.";
-    }
-    if (!/[a-zA-Z]/.test(password)) {
-      return "Password must contain at least one letter.";
+    if (password.length < PASSWORD_MIN_LENGTH) {
+      return `Password must be at least ${PASSWORD_MIN_LENGTH} characters.`;
     }
   }
   return null;
@@ -45,40 +42,17 @@ export function validateFullName(name: string): string | null {
   return null;
 }
 
+/** A rough guide from length and variety. Length counts most; no character type is required. */
 export function calculatePasswordStrength(password: string): {
   score: number; // 0 to 4
   label: "Too short" | "Weak" | "Fair" | "Good" | "Strong";
-  checks: {
-    length: boolean;
-    hasNumber: boolean;
-    hasMixedCase: boolean;
-    hasSpecial: boolean;
-  };
 } {
-  const checks = {
-    length: password.length >= 8,
-    hasNumber: /\d/.test(password),
-    hasMixedCase: /[a-z]/.test(password) && /[A-Z]/.test(password),
-    hasSpecial: /[^a-zA-Z0-9]/.test(password),
-  };
-
-  let score = 0;
-  if (checks.length) score += 1;
-  if (checks.hasNumber) score += 1;
-  if (checks.hasMixedCase) score += 1;
-  if (checks.hasSpecial) score += 1;
-
-  const labels: Array<"Too short" | "Weak" | "Fair" | "Good" | "Strong"> = [
-    "Too short",
-    "Weak",
-    "Fair",
-    "Good",
-    "Strong",
-  ];
-
-  return {
-    score,
-    label: labels[score] || "Weak",
-    checks,
-  };
+  if (password.length < PASSWORD_MIN_LENGTH) return { score: 0, label: "Too short" };
+  const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^a-zA-Z0-9]/].filter((kind) => kind.test(password)).length;
+  let score = 1;
+  if (password.length >= 16) score += 1;
+  if (password.length >= 20) score += 1;
+  if (kinds >= 3) score += 1;
+  if (new Set(password).size < 6) score = 1;
+  return { score, label: (["Too short", "Weak", "Fair", "Good", "Strong"] as const)[score] };
 }

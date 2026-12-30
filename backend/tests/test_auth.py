@@ -110,7 +110,7 @@ def test_get_me_authenticated(client):
     # Register to set session cookie
     client.post(
         "/api/v1/auth/register",
-        json={"full_name": "Me User", "email": "me@example.com", "password": "Password123!"},
+        json={"full_name": "Me User", "email": "me@example.com", "password": "Lakehouse-River-42"},
     )
 
     me_resp = client.get("/api/v1/auth/me")
@@ -131,7 +131,7 @@ def test_logout_with_csrf_protection(client):
     # 1. Register to obtain cookies
     reg_resp = client.post(
         "/api/v1/auth/register",
-        json={"full_name": "Logout Tester", "email": "logout@example.com", "password": "Password123!"},
+        json={"full_name": "Logout Tester", "email": "logout@example.com", "password": "Lakehouse-River-42"},
     )
     csrf_token = reg_resp.cookies.get(settings.CSRF_COOKIE_NAME)
     assert csrf_token is not None
@@ -156,7 +156,7 @@ def test_expired_session(client, db_session):
     # Register
     reg_resp = client.post(
         "/api/v1/auth/register",
-        json={"full_name": "Expire User", "email": "expire@example.com", "password": "Password123!"},
+        json={"full_name": "Expire User", "email": "expire@example.com", "password": "Lakehouse-River-42"},
     )
     session_cookie = reg_resp.cookies.get(settings.SESSION_COOKIE_NAME)
     token_hash = hash_session_token(session_cookie)

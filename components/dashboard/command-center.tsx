@@ -52,7 +52,7 @@ export function CommandCenter({ open, onClose }: CommandCenterProps) {
       try {
         const [dsRes, jobsRes, repRes] = await Promise.all([
           analyticsApi.getDatasets(activeWorkspaceId || undefined).catch(() => ({ success: false, data: [] })),
-          analyticsApi.getJobs().catch(() => ({ success: false, data: [] })),
+          analyticsApi.getJobs(activeWorkspaceId || undefined).catch(() => ({ success: false, data: [] })),
           activeWorkspaceId
             ? analyticsApi.getReports(activeWorkspaceId).catch(() => ({ success: false, data: { items: [] } }))
             : Promise.resolve({ success: false, data: { items: [] } }),
@@ -66,7 +66,7 @@ export function CommandCenter({ open, onClose }: CommandCenterProps) {
             items.push({
               id: `ds-${ds.id}`,
               title: ds.name,
-              subtitle: `${ds.tier} · ${ds.rows.toLocaleString()} rows · ${ds.qualityScore}% quality`,
+              subtitle: `${ds.tier} · ${ds.rows.toLocaleString()} rows · ${ds.qualityScore === null ? "quality not checked" : `${ds.qualityScore}% quality`}`,
               category: "Datasets",
               href: `/dashboard/datasets?dataset=${encodeURIComponent(ds.id)}`,
             });

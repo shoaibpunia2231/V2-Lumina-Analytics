@@ -75,6 +75,9 @@ function AnomaliesContent() {
   React.useEffect(() => {
     if (!selectedDatasetId) return;
     let active = true;
+    setSummaryMetrics(null);
+    setAnomaliesList([]);
+    setError(null);
     analyticsApi.getAnomalySchema(selectedDatasetId).then((res) => {
       if (!active) return;
       setApiMeta((prev) => ({ ...prev, isLive: res.isLive }));
@@ -82,10 +85,9 @@ function AnomaliesContent() {
         setAvailableFeatures(res.data.recommended_features);
         setSelectedFeatures(res.data.recommended_features);
       } else {
-        const ds = datasets.find((d) => d.id === selectedDatasetId);
-        const cols = ds?.schema?.map((c) => c.name) || [];
-        setAvailableFeatures(cols);
-        setSelectedFeatures(cols.slice(0, 4));
+        setAvailableFeatures([]);
+        setSelectedFeatures([]);
+        setError(res.message || "The columns of this dataset could not be loaded.");
       }
     });
     return () => {
@@ -105,11 +107,13 @@ function AnomaliesContent() {
         run_async: false,
       });
       setApiMeta({ isLive: res.isLive, latencyMs: res.latencyMs });
-      if (res.data?.id) {
-        setSummaryMetrics((res.data as any).summary_metrics || res.data);
+      if (res.data?.status === "failed") {
+        setError(res.data.error_summary || "The scan could not be completed.");
+      } else if (res.data?.id) {
+        setSummaryMetrics({ ...res.data, severity_counts: res.data.summary?.severity_counts });
         const detail = await analyticsApi.getAnomalyResults(res.data.id);
         if (detail.data) {
-          const items = Array.isArray(detail.data) ? detail.data : (detail.data as any).items || (detail.data as any).records || [];
+          const items = Array.isArray(detail.data) ? detail.data : detail.data.results || [];
           setAnomaliesList(items);
         }
       } else {
@@ -212,7 +216,7 @@ function AnomaliesContent() {
                 className="w-full rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] px-3 py-2 text-xs font-medium text-[#111827] dark:border-[#374151] dark:bg-[#0B0F19] dark:text-white"
               >
                 <option value="isolation_forest">Isolation Forest</option>
-                <option value="zscore">Statistical Z-Score</option>
+                <option value="z_score">Statistical Z-Score</option>
                 <option value="iqr">Interquartile Range (IQR)</option>
               </select>
             </div>
@@ -308,7 +312,7 @@ function AnomaliesContent() {
                   <div className="rounded-xl border border-[#E7EAF0] bg-white p-4 dark:border-[#1F2937] dark:bg-[#111827]">
                     <span className="text-xs text-[#667085]">High Severity</span>
                     <p className="mt-1 text-xl font-semibold text-[#111827] dark:text-white">
-                      {summaryMetrics.severity_counts?.high ?? 0}
+                      {summaryMetrics.severity_counts?.high ?? "—"}
                     </p>
                   </div>
                 </div>

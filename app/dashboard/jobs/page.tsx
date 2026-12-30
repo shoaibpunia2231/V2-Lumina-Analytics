@@ -7,10 +7,12 @@ import { LoadingState } from "@/components/dashboard/loading-state";
 import { ErrorState } from "@/components/dashboard/error-state";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { analyticsApi } from "@/lib/api/analytics-client";
-import type { BackgroundJob } from "@/lib/constants/dashboard-mock-data";
+import type { BackgroundJob } from "@/lib/api/types";
+import { useWorkspace } from "@/lib/workspace/workspace-context";
 import { Activity, Terminal, X } from "lucide-react";
 
 export default function JobsPage() {
+  const { activeWorkspaceId } = useWorkspace();
   const [jobs, setJobs] = React.useState<BackgroundJob[]>([]);
   const [selectedJob, setSelectedJob] = React.useState<BackgroundJob | null>(null);
   const [statusFilter, setStatusFilter] = React.useState<string>("All");
@@ -24,15 +26,16 @@ export default function JobsPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await analyticsApi.getJobs();
+      const res = await analyticsApi.getJobs(activeWorkspaceId || undefined);
       setJobs(res.data || []);
+      if (!res.success) setError(res.message || "The jobs could not be loaded.");
       setApiMeta({ isLive: res.isLive, latencyMs: res.latencyMs });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load background jobs.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeWorkspaceId]);
 
   React.useEffect(() => {
     void loadJobs();
@@ -76,7 +79,7 @@ export default function JobsPage() {
       ) : (
         <>
           <div className="flex items-center gap-1.5 rounded-xl border border-[#E7EAF0] bg-white p-2 dark:border-[#1F2937] dark:bg-[#111827]">
-            {["All", "Running", "Success", "Failed", "Queued"].map((st) => (
+            {["All", "Running", "Success", "Failed", "Queued", "Cancelled"].map((st) => (
               <button
                 key={st}
                 type="button"
@@ -102,7 +105,7 @@ export default function JobsPage() {
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Duration</th>
                   <th className="px-4 py-3">Started</th>
-                  <th className="px-4 py-3 text-right">Logs</th>
+                  <th className="px-4 py-3 text-right">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E7EAF0] dark:divide-[#1F2937]">
@@ -126,7 +129,7 @@ export default function JobsPage() {
                         className="inline-flex items-center gap-1 text-xs font-medium text-[#4F46E5] hover:underline"
                       >
                         <Terminal className="h-3.5 w-3.5" />
-                        View Logs
+                        Details
                       </button>
                     </td>
                   </tr>
@@ -148,15 +151,21 @@ export default function JobsPage() {
           >
             <div className="flex items-center justify-between pb-2 border-b border-[#E7EAF0] dark:border-[#1F2937]">
               <h3 className="text-sm font-semibold text-[#111827] dark:text-white">
-                Job Logs: {selectedJob.name}
+                {selectedJob.name}
               </h3>
               <button type="button" onClick={() => setSelectedJob(null)} aria-label="Close">
                 <X className="h-4 w-4 text-[#667085]" />
               </button>
             </div>
             <pre className="rounded-lg border border-[#E7EAF0] bg-[#F7F8FC] p-3 font-mono text-xs text-[#344054] max-h-72 overflow-y-auto dark:border-[#374151] dark:bg-[#0B0F19] dark:text-[#D1D5DB]">
-              {selectedJob.logSummary ||
-                `Job ID: ${selectedJob.id}\nStatus: ${selectedJob.status}\nStarted: ${selectedJob.startedAt}`}
+              {[
+                `Job ID: ${selectedJob.id}`,
+                `Status: ${selectedJob.status}`,
+                `Started: ${selectedJob.startedAt}`,
+                selectedJob.duration && `Duration: ${selectedJob.duration}`,
+                selectedJob.dataset && `Dataset: ${selectedJob.dataset}`,
+                selectedJob.logSummary && `\nError: ${selectedJob.logSummary}`,
+              ].filter(Boolean).join("\n")}
             </pre>
           </div>
         </div>

@@ -11,18 +11,41 @@ import { getApiBaseUrl } from "@/lib/config/env";
  * Lumina Analytics Authentication Service
  * Communicates with FastAPI /api/v1/auth endpoints using credentials and HttpOnly cookies.
  */
-function extractErrorMessage(errorData: any, fallback: string): string {
+interface ErrorBody {
+  detail?: unknown;
+  message?: unknown;
+  errors?: { msg?: string }[];
+}
+
+function extractErrorMessage(errorData: ErrorBody | null, fallback: string): string {
   if (!errorData) return fallback;
+  if (Array.isArray(errorData.errors) && errorData.errors.length > 0) {
+    const messages = errorData.errors
+      .map((item) => String(item?.msg || "").replace(/^Value error, /, ""))
+      .filter(Boolean);
+    if (messages.length > 0) return messages.join(" ");
+  }
   if (typeof errorData.detail === "string") return errorData.detail;
   if (Array.isArray(errorData.detail)) {
     const msgs = errorData.detail
-      .map((item: any) => (typeof item?.msg === "string" ? item.msg : JSON.stringify(item)))
+      .map((item: { msg?: unknown }) => (typeof item?.msg === "string" ? item.msg : JSON.stringify(item)))
       .filter(Boolean);
     if (msgs.length > 0) return msgs.join(" ");
   }
   if (typeof errorData.message === "string") return errorData.message;
   return fallback;
 }
+
+function csrfHeader(): Record<string, string> {
+  const match = document.cookie.match(/(?:^|;\s*)lumina_csrf=([^;]+)/);
+  return match ? { "X-CSRF-Token": decodeURIComponent(match[1]) } : {};
+}
+
+const UNREACHABLE = "The server cannot be reached right now. Please try again in a moment.";
+
+/** The API answers errors with JSON; a 5xx without it comes from the proxy in front of a stopped API. */
+const isProxyFailure = (response: Response) =>
+  response.status >= 500 && !response.headers.get("content-type")?.includes("json");
 
 class AuthService {
   private get baseUrl(): string {
@@ -69,12 +92,12 @@ class AuthService {
           };
         }
 
-        if (response.status === 404) {
+        if (response.status === 404 || isProxyFailure(response)) {
           return {
             success: false,
             error: {
               code: "ENDPOINT_NOT_FOUND",
-              message: "Authentication endpoint (/api/v1/auth/login) could not be reached.",
+              message: UNREACHABLE,
             },
           };
         }
@@ -104,8 +127,8 @@ class AuthService {
         error: {
           code: "BACKEND_UNAVAILABLE",
           message: isTimeout
-            ? "Sign-in request timed out. Ensure the FastAPI backend is running on port 8000."
-            : "Cannot connect to the Lumina API server. Ensure the FastAPI backend is running on port 8000.",
+            ? "The server took too long to answer. Please try again."
+            : UNREACHABLE,
         },
       };
     }
@@ -145,17 +168,17 @@ class AuthService {
             success: false,
             error: {
               code: "EMAIL_EXISTS",
-              message: "An account with this email address already exists.",
+              message: "An account with this email address already exists. Sign in, or reset your password.",
             },
           };
         }
 
-        if (response.status === 404) {
+        if (response.status === 404 || isProxyFailure(response)) {
           return {
             success: false,
             error: {
               code: "ENDPOINT_NOT_FOUND",
-              message: "Registration endpoint (/api/v1/auth/register) could not be reached.",
+              message: UNREACHABLE,
             },
           };
         }
@@ -180,74 +203,50 @@ class AuthService {
           emailVerificationRequired: Boolean(data.email_verification_required),
         },
       };
-    } catch (networkError: unknown) {
+    } catch {
       return {
         success: false,
         error: {
           code: "BACKEND_UNAVAILABLE",
-          message:
-            "Cannot connect to the Lumina API server at " +
-            this.baseUrl +
-            ". Ensure the FastAPI backend is running.",
+          message: UNREACHABLE,
         },
       };
     }
   }
 
-  /**
-   * Request password recovery link
-   */
-  async forgotPassword(payload: ForgotPasswordPayload): Promise<AuthResponse<void>> {
-    const normalizedEmail = payload.email.trim().toLowerCase();
-
+  private async post<T>(path: string, body: unknown): Promise<AuthResponse<T>> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
-      const response = await fetch(`${this.baseUrl}/api/v1/auth/forgot-password`, {
+      const response = await fetch(`${this.baseUrl}/api/v1/auth/${path}`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          email: normalizedEmail,
-        }),
+        headers: { "Content-Type": "application/json", Accept: "application/json", ...csrfHeader() },
+        credentials: "include",
+        signal: controller.signal,
+        body: JSON.stringify(body),
       });
-
+      const data = await response.json().catch(() => null);
       if (!response.ok) {
-        if (response.status === 404) {
-          return {
-            success: false,
-            error: {
-              code: "ENDPOINT_NOT_FOUND",
-              message:
-                "Password recovery endpoint (/api/v1/auth/forgot-password) is pending deployment in Phase 2.",
-            },
-          };
-        }
         return {
           success: false,
-          error: {
-            code: "REQUEST_FAILED",
-            message: "Unable to process password reset request at this time.",
-          },
+          error: { code: "REQUEST_FAILED", message: extractErrorMessage(data, "The request could not be processed. Please try again.") },
         };
       }
-
-      return {
-        success: true,
-        message: "If an account exists for this email, password reset instructions have been sent.",
-      };
-    } catch (networkError: unknown) {
-      return {
-        success: false,
-        error: {
-          code: "BACKEND_UNAVAILABLE",
-          message:
-            "Cannot connect to the Lumina API server at " +
-            this.baseUrl +
-            ". Ensure the FastAPI backend is running.",
-        },
-      };
+      return { success: true, message: data?.message, data };
+    } catch {
+      return { success: false, error: { code: "BACKEND_UNAVAILABLE", message: UNREACHABLE } };
+    } finally {
+      clearTimeout(timer);
     }
+  }
+
+  /** The answer is the same whether or not the address has an account. */
+  async forgotPassword(payload: ForgotPasswordPayload): Promise<AuthResponse<{ email_delivery_enabled: boolean }>> {
+    return this.post("forgot-password", { email: payload.email.trim().toLowerCase() });
+  }
+
+  async resetPassword(token: string, password: string): Promise<AuthResponse<{ message: string }>> {
+    return this.post("reset-password", { token, password });
   }
 }
 

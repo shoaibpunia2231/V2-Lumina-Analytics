@@ -16,6 +16,7 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.errors import public_error
 from app.core.logging import logger
 from app.db.base import utc_now
 from app.db.models.dataset import Dataset
@@ -377,7 +378,7 @@ def execute_forecasting(
         logger.error("Forecasting failed for run %s: %s", run.id, exc, exc_info=True)
         run.status = ForecastRunStatus.FAILED
         run.completed_at = utc_now()
-        run.error_summary = str(exc)
+        run.error_summary = public_error(exc)
         db.commit()
 
         log_audit_event(
@@ -387,7 +388,7 @@ def execute_forecasting(
             action="forecasting.run.failed",
             resource_type="forecast_run",
             resource_id=str(run.id),
-            metadata={"error": str(exc)},
+            metadata={"error": public_error(exc)},
         )
         raise exc
 

@@ -7,6 +7,8 @@ from app.api.v1.invitations import (
     invitations_router,
 )
 from app.api.v1.datasets import router as datasets_router
+from app.api.v1.jobs import router as jobs_router
+from app.api.v1.workflow import router as workflow_router
 from app.api.v1.analysis import router as analysis_router
 from app.api.v1.etl import router as etl_router
 from app.api.v1.statistics import router as statistics_router
@@ -25,6 +27,8 @@ api_router.include_router(workspaces_router)
 api_router.include_router(workspace_invitations_router)
 api_router.include_router(invitations_router)
 api_router.include_router(datasets_router)
+api_router.include_router(workflow_router)
+api_router.include_router(jobs_router)
 api_router.include_router(analysis_router)
 api_router.include_router(etl_router)
 api_router.include_router(statistics_router)

@@ -9,6 +9,10 @@ import numpy as np
 import pandas as pd
 
 from app.db.models.forecast import ForecastAlgorithm, ForecastFrequency
+from app.services.dtypes import is_datetime_like
+
+
+CALENDAR_PARTS = {"year", "quarter", "month", "week", "day", "weekday", "hour", "minute"}
 
 
 class ForecastValidationError(Exception):
@@ -25,7 +29,8 @@ def infer_series_frequency(timestamps: pd.Series) -> Tuple[str, List[str]]:
     Returns inferred frequency code and diagnostic warnings.
     """
     warnings: List[str] = []
-    clean_ts = pd.to_datetime(timestamps, errors="coerce").dropna().sort_values()
+    # Many rows can share a date (one per region, for example); only the distance between dates counts.
+    clean_ts = pd.to_datetime(timestamps, errors="coerce").dropna().drop_duplicates().sort_values()
 
     if len(clean_ts) < 3:
         return ForecastFrequency.DAILY, ["Insufficient unique timestamps to infer frequency; defaulted to Daily ('D')."]
@@ -84,16 +89,7 @@ def inspect_dataset_forecasting_schema(
         n_unique = int(s.nunique(dropna=True))
 
         is_numeric = pd.api.types.is_numeric_dtype(s)
-        is_datetime = pd.api.types.is_datetime64_any_dtype(s)
-
-        if not is_datetime and (s.dtype == object or str(s.dtype) == "string"):
-            sample = s.dropna().head(20)
-            if not sample.empty:
-                try:
-                    pd.to_datetime(sample, errors="raise")
-                    is_datetime = True
-                except Exception:
-                    pass
+        is_datetime = is_datetime_like(s)
 
         info = {
             "name": col,
@@ -112,6 +108,9 @@ def inspect_dataset_forecasting_schema(
             col_lower = col.lower()
             if not (col_lower in ("id", "index", "uuid", "pk") or col_lower.endswith("_id")):
                 recommended_targets.append(col)
+
+    # Parts of a date can be forecast, but they are never the best suggestion.
+    recommended_targets.sort(key=lambda name: name.lower() in CALENDAR_PARTS)
 
     if recommended_timestamps:
         inferred_freq, freq_warnings = infer_series_frequency(df[recommended_timestamps[0]])

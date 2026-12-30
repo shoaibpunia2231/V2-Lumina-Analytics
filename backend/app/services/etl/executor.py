@@ -8,7 +8,7 @@ in-process background thread workers without blocking request handlers.
 import asyncio
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 from sqlalchemy.orm import Session
 
 from app.db.models.etl import EtlPipeline, EtlPipelineRun, PipelineRunStatus
@@ -16,14 +16,14 @@ from app.db.session import SessionLocal
 from app.services.etl.engine import execute_etl_run
 
 
-def launch_etl_run_async(run_id: uuid.UUID, db: Optional[Session] = None) -> None:
+def launch_etl_run_async(run_id: uuid.UUID, db: Optional[Session] = None, bind: Any = None) -> None:
     """
     Worker function executed in background thread or task.
     Uses provided session or creates a dedicated session from SessionLocal.
     """
     close_db = False
     if db is None:
-        db = SessionLocal()
+        db = Session(bind=bind, expire_on_commit=False, join_transaction_mode="create_savepoint") if bind is not None else SessionLocal()
         close_db = True
     try:
         execute_etl_run(db, run_id)

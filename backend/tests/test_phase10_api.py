@@ -10,11 +10,15 @@ Verifies:
 6. Scheduled reporting automation (create, list, update, trigger, delete).
 7. Direct dataset CSV export.
 """
+import io
 import uuid
+import zipfile
+
 import pytest
 
 from app.db.models.membership import Membership, MembershipRole
 from app.db.models.report import ReportFormat, ReportScheduleFrequency, ReportType
+from app.services.reports import pdf_generator
 from app.services.reports.report_service import execute_report_generation_async
 from tests.test_datasets import register_user
 from tests.test_profiling import _upload_test_dataset
@@ -357,3 +361,96 @@ def test_direct_dataset_csv_export(client):
     assert res_exp.headers["content-type"] == "text/csv; charset=utf-8"
     assert "age" in res_exp.text
     assert "income" in res_exp.text
+
+
+# =====================================================================
+# 8. Several report types and several reports at once
+# =====================================================================
+
+def _finished_report(client, user, dataset_id, title, types, output_format="pdf"):
+    base = f"/api/v1/workspaces/{user['workspace_id']}/reports"
+    headers = {"X-CSRF-Token": user["csrf_token"]}
+    created = client.post(base, headers=headers, json={
+        "title": title, "dataset_id": dataset_id, "report_type": types[0] if len(types) == 1 else "custom",
+        "output_format": output_format, "configuration": {"report_types": types},
+    })
+    assert created.status_code == 201, created.text
+    report = created.json()
+    assert client.post(f"{base}/{report['id']}/generate", headers=headers, json={}).status_code in (200, 202)
+    assert client.get(f"{base}/{report['id']}").json()["status"] == "completed"
+    return report
+
+
+def _headings(monkeypatch):
+    """Collects every text that is written into a PDF."""
+    written, original = [], pdf_generator.Paragraph
+
+    def recording(text, *args, **kwargs):
+        written.append(str(text))
+        return original(text, *args, **kwargs)
+
+    monkeypatch.setattr(pdf_generator, "Paragraph", recording)
+    return written
+
+
+def test_report_contains_the_chosen_types_only(client, monkeypatch):
+    user = register_user(client, "Type Chooser", "types_rep@example.com")
+    dataset_id = _upload_test_dataset(client, user)
+    written = _headings(monkeypatch)
+
+    combined = _finished_report(client, user, dataset_id, "Both", ["anomaly_detection", "statistical_analysis"])
+    ids = [section["section_id"] for section in combined["configuration"]["sections"]]
+    assert ids == ["cover", "executive_summary", "dataset_overview", "statistical_analysis", "anomaly_detection", "methodology"]
+    text = "\n".join(written)
+    assert "Anomaly Detection, Statistical Analysis" in text  # cover
+    assert "3. Statistical Summary" in text and "4. Anomaly Detection" in text
+    # A chosen section without results is explained instead of left out.
+    assert "No anomaly detection has been run" in text
+    assert "Exploratory Data Analysis (" not in text and "Forecasting" not in text and "Machine Learning" not in text
+
+    written.clear()
+    _finished_report(client, user, dataset_id, "One", ["dataset_analysis"])
+    text = "\n".join(written)
+    assert "Exploratory Data Analysis (" in text and "Statistical Summary" not in text and "4. Anomaly" not in text
+
+
+def test_unknown_report_type_in_combination_is_refused(client):
+    user = register_user(client, "Bad Type", "badtype_rep@example.com")
+    response = client.post(
+        f"/api/v1/workspaces/{user['workspace_id']}/reports", headers={"X-CSRF-Token": user["csrf_token"]},
+        json={"title": "X", "configuration": {"report_types": ["forecasting", "nonsense"]}},
+    )
+    assert response.status_code == 422
+
+
+def test_several_reports_download_as_one_zip(client):
+    other = register_user(client, "Other Owner", "zip_other@example.com")
+    foreign = _finished_report(client, other, _upload_test_dataset(client, other), "Foreign", ["dataset_analysis"])["id"]
+    client.cookies.clear()
+    user = register_user(client, "Zip User", "zip_rep@example.com")
+    dataset_id = _upload_test_dataset(client, user)
+    url = f"/api/v1/workspaces/{user['workspace_id']}/reports/archive"
+    ids = [
+        _finished_report(client, user, dataset_id, "Q3 / Sales", ["dataset_analysis"])["id"],
+        _finished_report(client, user, dataset_id, "Q3 / Sales", ["statistical_analysis"])["id"],
+        _finished_report(client, user, dataset_id, "../Table", ["dataset_analysis"], "xlsx")["id"],
+    ]
+    response = client.get(url, params={"ids": ids + ids[:1]})
+    assert response.status_code == 200 and response.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.testzip() is None
+        names = archive.namelist()
+        assert names == ["Q3___Sales-v1.pdf", "Q3___Sales-v1_2.pdf", "Table-v1.xlsx"]
+        assert archive.read(names[1]).startswith(b"%PDF-")
+        single = client.get(f"/api/v1/workspaces/{user['workspace_id']}/reports/{ids[0]}/download").content
+        assert archive.read(names[0]) == single
+
+    assert client.get(url, params={"ids": [ids[0], foreign]}).status_code == 404
+    draft = client.post(
+        f"/api/v1/workspaces/{user['workspace_id']}/reports", headers={"X-CSRF-Token": user["csrf_token"]}, json={"title": "Draft one"},
+    ).json()["id"]
+    unfinished = client.get(url, params={"ids": [ids[0], draft]})
+    assert unfinished.status_code == 400 and "Draft one" in unfinished.json()["detail"]
+    assert client.get(url).status_code == 422
+    client.cookies.clear()
+    assert client.get(url, params={"ids": ids}).status_code == 401

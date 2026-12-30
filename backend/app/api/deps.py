@@ -134,16 +134,19 @@ def set_auth_cookies(
     response: Response,
     session_token: str,
     csrf_token: Optional[str] = None,
+    persistent: bool = True,
 ) -> str:
     """
     Attaches the HttpOnly session cookie and the client-readable CSRF cookie
     with configured security flags (HttpOnly, SameSite, Secure, Max-Age).
+    With persistent=False both are browser-session cookies (no Max-Age).
     Returns the CSRF token.
     """
+    max_age = settings.SESSION_EXPIRE_SECONDS if persistent else None
     response.set_cookie(
         key=settings.SESSION_COOKIE_NAME,
         value=session_token,
-        max_age=settings.SESSION_EXPIRE_SECONDS,
+        max_age=max_age,
         httponly=settings.SESSION_COOKIE_HTTPONLY,
         samesite=settings.SESSION_COOKIE_SAMESITE,
         secure=settings.SESSION_COOKIE_SECURE,
@@ -154,7 +157,7 @@ def set_auth_cookies(
     response.set_cookie(
         key=settings.CSRF_COOKIE_NAME,
         value=csrf_val,
-        max_age=settings.SESSION_EXPIRE_SECONDS,
+        max_age=max_age,
         httponly=False,
         samesite=settings.SESSION_COOKIE_SAMESITE,
         secure=settings.SESSION_COOKIE_SECURE,
@@ -165,14 +168,12 @@ def set_auth_cookies(
 
 
 def clear_auth_cookies(response: Response) -> None:
-    """Clears both session and CSRF cookies by setting max_age=0."""
-    response.delete_cookie(
-        key=settings.SESSION_COOKIE_NAME,
-        path="/",
-        samesite=settings.SESSION_COOKIE_SAMESITE,
-    )
-    response.delete_cookie(
-        key=settings.CSRF_COOKIE_NAME,
-        path="/",
-        samesite=settings.SESSION_COOKIE_SAMESITE,
-    )
+    """Clears both cookies using the same attributes they were set with."""
+    for key, httponly in ((settings.SESSION_COOKIE_NAME, True), (settings.CSRF_COOKIE_NAME, False)):
+        response.delete_cookie(
+            key=key,
+            path="/",
+            samesite=settings.SESSION_COOKIE_SAMESITE,
+            secure=settings.SESSION_COOKIE_SECURE,
+            httponly=httponly,
+        )

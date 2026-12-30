@@ -103,7 +103,8 @@ class GeminiClient(BaseAIClient):
             raise RuntimeError("Gemini API key is not configured.")
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
-        params = {"key": self.api_key}
+        # Sent as a header: a key in the URL would end up in error messages and logs.
+        headers = {"x-goog-api-key": self.api_key}
 
         payload: Dict[str, Any] = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -127,7 +128,7 @@ class GeminiClient(BaseAIClient):
         for attempt in range(retries + 1):
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
-                    resp = await client.post(url, params=params, json=payload)
+                    resp = await client.post(url, headers=headers, json=payload)
 
                 if resp.status_code == 200:
                     data = resp.json()
@@ -471,7 +472,7 @@ class AIProviderManager:
                     resp.is_fallback = (idx > 0)
                     return resp
                 except Exception as exc:
-                    err_msg = f"{p_type} failed: {str(exc)}"
+                    err_msg = f"{p_type} failed: {type(exc).__name__}"
                     logger.warning(err_msg)
                     errors.append(err_msg)
 

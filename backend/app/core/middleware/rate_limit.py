@@ -131,11 +131,18 @@ brute_force_guard = BruteForceGuard()
 
 
 def _classify_limit(path: str, method: str) -> Tuple[str, int]:
-    if path.startswith(("/api/v1/auth/login", "/api/v1/auth/register")):
+    if path.startswith(
+        (
+            "/api/v1/auth/login",
+            "/api/v1/auth/register",
+            "/api/v1/auth/forgot-password",
+            "/api/v1/auth/reset-password",
+        )
+    ):
         return "auth", settings.AUTH_RATE_LIMIT_PER_MINUTE
-    if path.endswith(("/ask", "/insights", "/executive-summary")) or "/conversations" in path:
+    if path.endswith(("/ask", "/insights", "/executive-summary", "/ai-insights/generate", "/executive-summary/generate")) or "/conversations" in path:
         return "ai", settings.AI_RATE_LIMIT_PER_MINUTE
-    if path == "/api/v1/datasets" and method == "POST":
+    if path in ("/api/v1/datasets", "/api/v1/datasets/upload") and method == "POST":
         return "upload", settings.UPLOAD_RATE_LIMIT_PER_MINUTE
     return "api", settings.API_RATE_LIMIT_PER_MINUTE
 

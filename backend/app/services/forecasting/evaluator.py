@@ -28,12 +28,12 @@ def compute_forecast_metrics(
     n = len(y_true)
     if n == 0 or len(y_pred) == 0:
         return {
-            "mae": 0.0,
-            "mse": 0.0,
-            "rmse": 0.0,
-            "r2": 0.0,
-            "mape": 0.0,
-            "smape": 0.0,
+            "mae": None,
+            "mse": None,
+            "rmse": None,
+            "r2": None,
+            "mape": None,
+            "smape": None,
             "warnings": ["Zero evaluation points provided."],
         }
 
@@ -56,17 +56,17 @@ def compute_forecast_metrics(
     if ss_tot > 1e-9:
         r2 = round(float(1.0 - (ss_res / ss_tot)), 4)
     else:
-        r2 = 0.0
-        warnings.append("True values have near-zero variance; R² is non-informative.")
+        r2 = None
+        warnings.append("True values have near-zero variance; R² is undefined.")
 
     # MAPE with zero protection
     near_zeros = np.abs(y_t) < 1e-4
     if np.any(near_zeros):
         warnings.append(
-            f"True values contain {int(np.sum(near_zeros))} zero or near-zero points; MAPE uses epsilon adjustment."
+            f"True values contain {int(np.sum(near_zeros))} zero or near-zero points; they are left out of MAPE."
         )
-    denom = np.where(near_zeros, 1.0, np.abs(y_t))
-    mape = round(float(np.mean(abs_errors / denom) * 100), 2)
+    usable = ~near_zeros
+    mape = round(float(np.mean(abs_errors[usable] / np.abs(y_t[usable])) * 100), 2) if usable.any() else None
 
     # sMAPE
     smape_denom = np.abs(y_t) + np.abs(y_p) + 1e-9

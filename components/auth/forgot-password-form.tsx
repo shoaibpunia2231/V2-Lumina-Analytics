@@ -13,6 +13,7 @@ export function ForgotPasswordForm() {
   const [email, setEmail] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [serverError, setServerError] = React.useState<string | null>(null);
+  const [emailEnabled, setEmailEnabled] = React.useState(true);
   const [isSuccess, setIsSuccess] = React.useState(false);
   const [isLoading, setIsLoading] = React.useState(false);
 
@@ -36,8 +37,9 @@ export function ForgotPasswordForm() {
         return;
       }
 
+      setEmailEnabled(result.data?.email_delivery_enabled !== false);
       setIsSuccess(true);
-    } catch (err: unknown) {
+    } catch {
       setServerError("An unexpected error occurred. Please try again later.");
     } finally {
       setIsLoading(false);
@@ -47,16 +49,22 @@ export function ForgotPasswordForm() {
   if (isSuccess) {
     return (
       <div className="space-y-4 text-center animate-in fade-in duration-300">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-400">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#4F46E5]/10 border border-[#4F46E5]/30 text-[#4F46E5]">
           <KeyRound className="h-6 w-6" aria-hidden="true" />
         </div>
 
         <div className="space-y-1">
           <h1 className="text-xl font-semibold text-[#111827] dark:text-white tracking-tight">
-            Check your email
+            {emailEnabled ? "Check your email" : "Email is not set up on this server"}
           </h1>
           <p className="text-xs text-[#667085] dark:text-[#9CA3AF] leading-relaxed max-w-sm mx-auto">
-            If an account is associated with <strong className="text-[#4F46E5] font-mono">{email}</strong>, you will receive password reset instructions shortly.
+            {emailEnabled ? (
+              <>
+                If an account is associated with <strong className="text-[#4F46E5] font-mono">{email}</strong>, you will receive password reset instructions shortly.
+              </>
+            ) : (
+              "Reset emails cannot be delivered until an administrator configures an email provider. No message was sent."
+            )}
           </p>
         </div>
 
@@ -80,7 +88,7 @@ export function ForgotPasswordForm() {
           Reset your password
         </h1>
         <p className="text-xs text-[#667085] dark:text-[#9CA3AF]">
-          Enter your registered email address and we'll send you instructions to reset your password.
+          Enter your registered email address and we&apos;ll send you instructions to reset your password.
         </p>
       </div>
 
@@ -89,10 +97,10 @@ export function ForgotPasswordForm() {
         <div
           role="alert"
           aria-live="assertive"
-          className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-2.5 text-xs text-rose-200 flex items-start gap-2 animate-in fade-in duration-200"
+          className="rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/8 p-2.5 text-xs text-[#DC2626] flex items-start gap-2 animate-in fade-in duration-200"
         >
-          <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
-          <p className="leading-snug text-rose-200/90">{serverError}</p>
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="leading-snug">{serverError}</p>
         </div>
       )}
 
@@ -146,7 +154,7 @@ export function ForgotPasswordForm() {
       <div className="pt-2 text-center text-xs text-slate-400">
         <Link
           href="/sign-in"
-          className="text-cyan-400 hover:text-cyan-300 font-semibold hover:underline transition-colors inline-flex items-center gap-1.5"
+          className="text-[#4F46E5] hover:text-[#4338CA] font-semibold hover:underline transition-colors inline-flex items-center gap-1.5"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           <span>Back to Sign In</span>
